@@ -43,7 +43,7 @@ On every pushed Git tag, GitHub Actions now:
 
 - Builds and pushes a multi-arch Docker image for `linux/amd64` and `linux/arm64`.
 - Builds `corplink-headless` and `socks5` for `linux/amd64` and `linux/arm64`.
-- Packages each architecture into a release tarball together with `install_service.sh` and `startup.sh`.
+- Packages each architecture into a release tarball together with `install_service.sh`, `startup.sh` and `configure_privoxy.sh`.
 - Publishes the tarballs plus a checksum file as GitHub Release assets.
 
 The Docker publish job expects repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`.

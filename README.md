@@ -35,6 +35,18 @@ docker exec -it corplink less -rf +F /var/log/corplink-headless/stdout.log
 3. Access corplink network via http proxy: localhost:8888 or socks5 proxy: localhost:1088.
   You can also route traffic to the container. The container will do SNAT for all traffic sent to it.
 
+### HTTP request privacy
+
+At startup, Privoxy removes `Forwarded`, `X-Forwarded-*`, `Via`, `X-Real-IP`
+and other client/proxy identity headers. These public rules also apply after
+private configuration overlays. Authentication, cookies and normal application
+headers are retained. HTTPS CONNECT traffic remains encrypted and cannot be
+filtered this way; an upstream proxy may add headers after Privoxy forwards a
+request.
+
+Run `make test` to verify header filtering with a local HTTP echo server.
+The header test requires Python 3 and Docker with host networking on Linux.
+
 ### Private scripts and configuration
 
 Put local files in `private/image/`. Builds exclude private files by default.

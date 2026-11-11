@@ -47,6 +47,7 @@ COPY ./scripts/install_service.sh /opt/Corplink
 RUN bash /opt/Corplink/install_service.sh  && rm /opt/Corplink/install_service.sh
 COPY ./scripts/startup.sh /
 COPY ./scripts/load_private.sh /opt/Corplink/load_private.sh
+COPY ./scripts/configure_privoxy.sh /opt/Corplink/configure_privoxy.sh
 RUN mkdir -p /opt/Corplink/private && chmod 0700 /opt/Corplink/private
 
 WORKDIR /opt/Corplink

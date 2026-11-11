@@ -38,6 +38,7 @@ mkdir -p "$(dirname "${OUTPUT_TAR}")"
 
 install -m 0755 "${REPO_ROOT}/scripts/install_service.sh" "${tmp_dir}/install_service.sh"
 install -m 0755 "${REPO_ROOT}/scripts/startup.sh" "${tmp_dir}/startup.sh"
+install -m 0644 "${REPO_ROOT}/scripts/configure_privoxy.sh" "${tmp_dir}/configure_privoxy.sh"
 printf '%s\n' "${VERSION}" >"${tmp_dir}/VERSION"
 
 tar -C "${tmp_dir}" -czf "${OUTPUT_TAR}" \
@@ -45,4 +46,5 @@ tar -C "${tmp_dir}" -czf "${OUTPUT_TAR}" \
     socks5 \
     install_service.sh \
     startup.sh \
+    configure_privoxy.sh \
     VERSION

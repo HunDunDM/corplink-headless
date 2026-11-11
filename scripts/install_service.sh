@@ -122,6 +122,10 @@ install_startup_script() {
     if [ -n "${CORPLINK_STARTUP_SCRIPT:-}" ]; then
         require_file "${CORPLINK_STARTUP_SCRIPT}"
         install -m 0755 "${CORPLINK_STARTUP_SCRIPT}" "${STARTUP_TARGET}"
+        local privacy_script
+        privacy_script="$(dirname "${CORPLINK_STARTUP_SCRIPT}")/configure_privoxy.sh"
+        require_file "${privacy_script}"
+        install -m 0644 "${privacy_script}" "${CORPLINK_DIR}/configure_privoxy.sh"
         return
     fi
 
