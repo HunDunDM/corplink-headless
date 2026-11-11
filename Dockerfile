@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+ARG INCLUDE_PRIVATE=0
 
 # Stage 1: Build linux/$TARGETARCH artifacts on the build platform.
 FROM --platform=$BUILDPLATFORM golang:1.24 AS builder
@@ -23,12 +23,14 @@ COPY go.mod go.sum ./
 ENV GOPROXY=https://goproxy.cn
 RUN go mod download
 
-COPY . .
+COPY main.go ./
+COPY pkg ./pkg
+COPY cmd ./cmd
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -o /out/corplink-headless .
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -o /out/socks5 ./cmd/socks5
 
 # Stage 2: Final image
-FROM --platform=$TARGETPLATFORM ubuntu:20.04
+FROM --platform=$TARGETPLATFORM ubuntu:20.04 AS runtime
 
 ENV CONTAINER=1
 
@@ -44,6 +46,8 @@ COPY --from=builder /opt/Corplink/corplink-service /opt/Corplink/
 COPY ./scripts/install_service.sh /opt/Corplink
 RUN bash /opt/Corplink/install_service.sh  && rm /opt/Corplink/install_service.sh
 COPY ./scripts/startup.sh /
+COPY ./scripts/load_private.sh /opt/Corplink/load_private.sh
+RUN mkdir -p /opt/Corplink/private && chmod 0700 /opt/Corplink/private
 
 WORKDIR /opt/Corplink
 USER root
@@ -51,3 +55,13 @@ USER root
 ENV COMPANY_CODE=""
 
 ENTRYPOINT ["/startup.sh"]
+
+# Optional private bundle: the default branch never copies private files.
+FROM runtime AS private-0
+
+FROM runtime AS private-1
+# Only private/image and the empty placeholder pass .dockerignore.
+COPY private/ /opt/Corplink/private/
+RUN chmod 0700 /opt/Corplink/private
+
+FROM private-${INCLUDE_PRIVATE} AS final

@@ -1,5 +1,16 @@
+INCLUDE_PRIVATE ?= 0
+
 build:
-	docker buildx build --platform linux/amd64,linux/arm64 -t overvenus/corplink:latest .
+	@case "$(INCLUDE_PRIVATE)" in 0|1) ;; *) echo 'INCLUDE_PRIVATE must be 0 or 1' >&2; exit 1 ;; esac
+	docker buildx build --platform linux/amd64,linux/arm64 --build-arg INCLUDE_PRIVATE=$(INCLUDE_PRIVATE) -t overvenus/corplink:latest .
+
+.PHONY: test
+test:
+	@set -e; \
+	for test_script in $(wildcard tests/*.sh private/tests/*.sh); do \
+		printf 'Running %s\n' "$$test_script"; \
+		bash "$$test_script"; \
+	done
 
 LIMA_TEMPLATE := github:overvenus/corplink-headless/lima/corplink-headless
 LIMA_INSTANCE ?= corplink-headless

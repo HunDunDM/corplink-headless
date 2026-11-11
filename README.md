@@ -35,6 +35,23 @@ docker exec -it corplink less -rf +F /var/log/corplink-headless/stdout.log
 3. Access corplink network via http proxy: localhost:8888 or socks5 proxy: localhost:1088.
   You can also route traffic to the container. The container will do SNAT for all traffic sent to it.
 
+### Private scripts and configuration
+
+Put local files in `private/image/`. Builds exclude private files by default.
+Use `INCLUDE_PRIVATE=1 make build` to include them, or pass
+`--build-arg INCLUDE_PRIVATE=1` directly to `docker build`.
+On startup, before VPN and proxy services start,
+the image copies `rootfs/` over the container filesystem, sources `runtime.env`,
+and runs executable `init.d/*.sh` hooks in filename order. An unsuccessful hook
+stops startup. The `private/` submodule keeps these files in a separate private
+repository; its Git metadata, documents and evidence are excluded from the
+Docker context. Initialize it with `git submodule update --init private`
+using an account with access to that repository.
+
+See [private image configuration](docs/private-image.md) for setup, Privoxy
+configuration examples, and validation. These files persist in image layers and
+build caches; keep images containing them private.
+
 ## Usage on macOS (Apple Silicon)
 
 ### Prerequisites

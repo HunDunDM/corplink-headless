@@ -1,2 +1,8 @@
 _tools
 corplink-headless
+.git
+.codex
+private/*
+!private/.gitkeep
+!private/image/
+!private/image/**
