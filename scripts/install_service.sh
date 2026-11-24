@@ -55,7 +55,6 @@ install_runtime_dependencies() {
 
     local packages=(
         supervisor
-        privoxy
         jq
         iptables
         iproute2
@@ -64,6 +63,9 @@ install_runtime_dependencies() {
         less
         ca-certificates
     )
+    if [ "${CORPLINK_RUNTIME:-}" = "vm" ]; then
+        packages+=(libssl3t64 libpcre2-8-0)
+    fi
     local missing_packages=()
     local package
 
@@ -89,10 +91,11 @@ install_runtime_artifacts() {
         install -m 0755 "${CORPLINK_HEADLESS_BIN}" "${CORPLINK_DIR}/corplink-headless"
     fi
 
-    if [ -n "${CORPLINK_SOCKS5_BIN:-}" ]; then
-        require_file "${CORPLINK_SOCKS5_BIN}"
-        install -m 0755 "${CORPLINK_SOCKS5_BIN}" /usr/local/bin/socks5
+    if [ -n "${CORPLINK_3PROXY_BIN:-}" ]; then
+        require_file "${CORPLINK_3PROXY_BIN}"
+        install -D -m 0755 "${CORPLINK_3PROXY_BIN}" /opt/3proxy/3proxy
     fi
+    require_file /opt/3proxy/3proxy
 
     if [ -n "${CORPLINK_PACKAGE_DEB:-}" ]; then
         require_file "${CORPLINK_PACKAGE_DEB}"
@@ -103,10 +106,6 @@ install_runtime_artifacts() {
     if [ "${CORPLINK_RUNTIME:-}" = "vm" ]; then
         [ -x "${CORPLINK_DIR}/corplink-headless" ] || {
             echo "corplink-headless is required for vm runtime" >&2
-            exit 1
-        }
-        [ -x "/usr/local/bin/socks5" ] || {
-            echo "socks5 is required for vm runtime" >&2
             exit 1
         }
         [ -x "${CORPLINK_DIR}/corplink-service" ] || {
@@ -122,10 +121,6 @@ install_startup_script() {
     if [ -n "${CORPLINK_STARTUP_SCRIPT:-}" ]; then
         require_file "${CORPLINK_STARTUP_SCRIPT}"
         install -m 0755 "${CORPLINK_STARTUP_SCRIPT}" "${STARTUP_TARGET}"
-        local privacy_script
-        privacy_script="$(dirname "${CORPLINK_STARTUP_SCRIPT}")/configure_privoxy.sh"
-        require_file "${privacy_script}"
-        install -m 0644 "${privacy_script}" "${CORPLINK_DIR}/configure_privoxy.sh"
         return
     fi
 
@@ -141,7 +136,7 @@ disable_conflicting_systemd_units() {
 
     local unit
     for unit in privoxy.service supervisor.service; do
-        # Keep privoxy and supervisord lifecycle under startup.sh + supervisor.
+        # Disable legacy standalone services before supervisord starts.
         systemctl disable --now "${unit}" >/dev/null 2>&1 || true
         systemctl mask "${unit}" >/dev/null 2>&1 || true
     done
@@ -173,28 +168,23 @@ stdout_logfile=/var/log/corplink-headless/stdout.log
 priority=2
 EOF
 
-    # Privoxy
-    mkdir -p /var/log/privoxy
-    cat <<EOF >"${SUPERVISOR_CONF_DIR}/privoxy.conf"
-[program:privoxy]
-command=/usr/sbin/privoxy --no-daemon /etc/privoxy/config
+    # Replace legacy supervisor programs when provisioning an existing guest.
+    rm -f "${SUPERVISOR_CONF_DIR}/privoxy.conf" "${SUPERVISOR_CONF_DIR}/socks5.conf"
+    local script_dir
+    script_dir="$(dirname "${BASH_SOURCE[0]}")"
+    install -D -m 0755 "${script_dir}/3proxy-launch.sh" /opt/3proxy/launch.sh
+    install -D -m 0644 "${script_dir}/3proxy.cfg" /etc/3proxy/3proxy.cfg
+    if [ ! -e /etc/3proxy/http-routes.cfg ]; then
+        install -m 0644 /dev/null /etc/3proxy/http-routes.cfg
+    fi
+    cat <<EOF >"${SUPERVISOR_CONF_DIR}/3proxy.conf"
+[program:3proxy]
+command=/opt/3proxy/launch.sh /etc/3proxy/3proxy.cfg
+user=nobody
 autostart=true
 autorestart=true
-stderr_logfile=/var/log/privoxy/stderr.log
-stdout_logfile=/var/log/privoxy/stdout.log
-EOF
-    sed -i '/^listen-address/d' /etc/privoxy/config
-    echo 'listen-address 0.0.0.0:8118' >>/etc/privoxy/config
-
-    # Socks5 server
-    mkdir -p /var/log/socks5/
-    cat <<EOF >"${SUPERVISOR_CONF_DIR}/socks5.conf"
-[program:socks5]
-command=/usr/local/bin/socks5
-autostart=true
-autorestart=true
-stderr_logfile=/var/log/socks5/stderr.log
-stdout_logfile=/var/log/socks5/stdout.log
+stderr_logfile=/var/log/supervisor/3proxy.err
+stdout_logfile=/var/log/supervisor/3proxy.log
 EOF
 
     # Automatic fix dns

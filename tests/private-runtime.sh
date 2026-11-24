@@ -17,7 +17,6 @@ mkdir -p "$test_dir/scripts" "$test_dir/private/image/init.d" \
     "$test_dir/private/image/rootfs/tmp"
 cp "$repo_root/.dockerignore" "$test_dir/.dockerignore"
 cp "$repo_root/scripts/startup.sh" "$repo_root/scripts/load_private.sh" "$test_dir/scripts/"
-cp "$repo_root/scripts/configure_privoxy.sh" "$test_dir/scripts/"
 touch "$test_dir/private/.gitkeep"
 printf '%s\n' 'gitdir: ../.git/modules/private' > "$test_dir/private/.git"
 printf '%s\n' 'must stay outside the image' > "$test_dir/private/research.md"
@@ -27,8 +26,6 @@ chmod 0700 "$test_dir/private/image/rootfs"
 cat > "$test_dir/private/image/runtime.env" <<'EOF'
 PRIVATE_TEST_VALUE='test-secret-do-not-print'
 EOF
-cp "$repo_root/examples/private-image/init.d/20-privoxy-check.sh" \
-    "$test_dir/private/image/init.d/"
 cat > "$test_dir/private/image/init.d/15-order.sh" <<'EOF'
 #!/bin/sh
 set -eu
@@ -54,7 +51,6 @@ ARG TEST_BASE
 FROM ${TEST_BASE} AS runtime
 COPY scripts/startup.sh /startup.sh
 COPY scripts/load_private.sh /opt/Corplink/load_private.sh
-COPY scripts/configure_privoxy.sh /opt/Corplink/configure_privoxy.sh
 RUN mkdir -p /opt/Corplink/private && chmod 0700 /opt/Corplink/private
 EOF
 sed -n '/^# Optional private bundle/,$p' "$repo_root/Dockerfile" >> "$test_dir/Dockerfile"
@@ -115,29 +111,6 @@ for failure in nonzero not-executable; do
             printf "%s\n" "Private environment value leaked into startup log" >&2
             exit 1
         fi
-    '
-done
-
-# The actual entrypoint must apply public privacy rules after any private
-# configuration overlay. Stop at the first network command to avoid services.
-for runtime_tag in "$test_empty_tag" "$test_tag"; do
-    docker run --rm --network none --entrypoint /bin/sh "$runtime_tag" -ec '
-        if [ -d /opt/Corplink/private/image ]; then
-            mkdir -p /opt/Corplink/private/image/rootfs/etc/privoxy
-            cp /etc/privoxy/config /opt/Corplink/private/image/rootfs/etc/privoxy/config
-        fi
-        mkdir -p /tmp/test-bin
-        printf "#!/bin/sh\nexit 29\n" > /tmp/test-bin/iptables
-        chmod +x /tmp/test-bin/iptables
-        for attempt in 1 2; do
-            set +e
-            CONTAINER=1 PATH="/tmp/test-bin:$PATH" /startup.sh
-            status=$?
-            set -e
-            test "$status" -eq 29
-            test "$(grep -c "^actionsfile proxy-privacy.action$" /etc/privoxy/config)" -eq 1
-            test "$(grep -c "^filterfile proxy-privacy.filter$" /etc/privoxy/config)" -eq 1
-        done
     '
 done
 

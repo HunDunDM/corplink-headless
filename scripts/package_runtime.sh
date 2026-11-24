@@ -33,18 +33,19 @@ mkdir -p "$(dirname "${OUTPUT_TAR}")"
 (
     cd "${REPO_ROOT}"
     CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -o "${tmp_dir}/corplink-headless" .
-    CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -o "${tmp_dir}/socks5" ./cmd/socks5
 )
 
+sh "${SCRIPT_DIR}/fetch_3proxy.sh" "${ARCH}" "${tmp_dir}/3proxy"
 install -m 0755 "${REPO_ROOT}/scripts/install_service.sh" "${tmp_dir}/install_service.sh"
 install -m 0755 "${REPO_ROOT}/scripts/startup.sh" "${tmp_dir}/startup.sh"
-install -m 0644 "${REPO_ROOT}/scripts/configure_privoxy.sh" "${tmp_dir}/configure_privoxy.sh"
+install -m 0644 "${SCRIPT_DIR}/3proxy.cfg" "${SCRIPT_DIR}/3proxy-launch.sh" "${tmp_dir}/"
 printf '%s\n' "${VERSION}" >"${tmp_dir}/VERSION"
 
 tar -C "${tmp_dir}" -czf "${OUTPUT_TAR}" \
     corplink-headless \
-    socks5 \
+    3proxy \
     install_service.sh \
     startup.sh \
-    configure_privoxy.sh \
+    3proxy.cfg \
+    3proxy-launch.sh \
     VERSION

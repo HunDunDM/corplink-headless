@@ -25,9 +25,17 @@ RUN go mod download
 
 COPY main.go ./
 COPY pkg ./pkg
-COPY cmd ./cmd
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -o /out/corplink-headless .
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -o /out/socks5 ./cmd/socks5
+COPY scripts/fetch_3proxy.sh /tmp/fetch_3proxy.sh
+RUN sh /tmp/fetch_3proxy.sh "$TARGETARCH" /out/3proxy
+
+FROM golang:1.24 AS proxy-libs
+RUN set -eux; \
+    mkdir -p /out; \
+    for lib in libc.so.6 libssl.so.3 libcrypto.so.3 libpcre2-8.so.0; do \
+        cp -L /lib/*-linux-gnu/"$lib" /out/; \
+    done; \
+    cp -L /lib/*-linux-gnu/ld-linux-*.so.* /out/loader
 
 # Stage 2: Final image
 FROM --platform=$TARGETPLATFORM ubuntu:20.04 AS runtime
@@ -36,18 +44,18 @@ ENV CONTAINER=1
 
 RUN mkdir -p /opt/Corplink
 
-# Install socks5
-COPY --from=builder /out/socks5 /usr/local/bin/socks5
+# Install 3proxy and its isolated runtime libraries
+COPY --from=builder /out/3proxy /opt/3proxy/3proxy
+COPY --from=proxy-libs /out/ /opt/3proxy/lib/
 # Install corplink-headless
 COPY --from=builder /out/corplink-headless /opt/Corplink/
 # Install corplink-service
 COPY --from=builder /opt/Corplink/corplink-service /opt/Corplink/
 # Install services
-COPY ./scripts/install_service.sh /opt/Corplink
+COPY ./scripts/install_service.sh ./scripts/3proxy.cfg ./scripts/3proxy-launch.sh /opt/Corplink/
 RUN bash /opt/Corplink/install_service.sh  && rm /opt/Corplink/install_service.sh
 COPY ./scripts/startup.sh /
 COPY ./scripts/load_private.sh /opt/Corplink/load_private.sh
-COPY ./scripts/configure_privoxy.sh /opt/Corplink/configure_privoxy.sh
 RUN mkdir -p /opt/Corplink/private && chmod 0700 /opt/Corplink/private
 
 WORKDIR /opt/Corplink

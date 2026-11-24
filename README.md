@@ -37,7 +37,7 @@ docker exec -it corplink less -rf +F /var/log/corplink-headless/stdout.log
 
 ### HTTP request privacy
 
-At startup, Privoxy removes `Forwarded`, `X-Forwarded-*`, `Via`, `X-Real-IP`
+3proxy removes `Forwarded`, `X-Forwarded-*`, `Via`, `X-Real-IP`
 and other client/proxy identity headers. These public rules also apply after
 private configuration overlays. Authentication, cookies and normal application
 headers are retained. HTTPS CONNECT traffic remains encrypted and cannot be
@@ -45,7 +45,7 @@ filtered this way; an upstream proxy may add headers after Privoxy forwards a
 request.
 
 Run `make test` to verify header filtering with a local HTTP echo server.
-The header test requires Python 3 and Docker with host networking on Linux.
+The proxy test requires Python 3 and Docker on Linux.
 
 ### Private scripts and configuration
 

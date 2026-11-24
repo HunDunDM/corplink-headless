@@ -17,12 +17,13 @@ For guest shell commands, use `LIMA_WORKDIR=/` so Lima does not try to `cd` into
 - Users no longer need to clone the repository or run a repo-local VM wrapper script.
 - Lima owns instance lifecycle directly, which keeps the user-facing flow to a single `limactl start`.
 - Tagged releases publish a stable arm64 runtime tarball, so the guest can bootstrap from release artifacts instead of host mounts.
-- The guest stack still mirrors the Docker runtime: Feilian service, `corplink-headless`, `socks5`, `privoxy`, supervisor-managed helpers, and the same NAT behavior.
+- The guest stack still mirrors the Docker runtime: Feilian service, `corplink-headless`, `3proxy`, supervisor-managed helpers, and the same NAT behavior.
 
 ## Release flow
 
 Before the first Lima start, a published, non-prerelease GitHub release marked
-**Latest** must contain both the arm64 runtime tarball and checksum file below.
+**Latest** must contain both the arm64 runtime tarball with 3proxy and the
+checksum file below.
 The Feilian client backup release does not contain these runtime assets.
 
 To publish them, merge the provisioning and release workflow changes to the
@@ -42,8 +43,8 @@ the assets. Running `workflow_dispatch` alone only builds artifacts; it skips th
 On every pushed Git tag, GitHub Actions now:
 
 - Builds and pushes a multi-arch Docker image for `linux/amd64` and `linux/arm64`.
-- Builds `corplink-headless` and `socks5` for `linux/amd64` and `linux/arm64`.
-- Packages each architecture into a release tarball together with `install_service.sh`, `startup.sh` and `configure_privoxy.sh`.
+- Builds `corplink-headless` and downloads a checksum-pinned 3proxy binary for `linux/amd64` and `linux/arm64`.
+- Packages each architecture into a release tarball together with `install_service.sh`, `startup.sh` and the 3proxy launcher and configuration.
 - Publishes the tarballs plus a checksum file as GitHub Release assets.
 
 The Docker publish job expects repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`.
@@ -60,13 +61,12 @@ Inside the guest, the provision step installs and runs:
 
 - `/opt/Corplink/corplink-service` from the official arm64 `.deb`
 - `/opt/Corplink/corplink-headless` from the release tarball
-- `/usr/local/bin/socks5` from the release tarball
-- `privoxy` on guest `8118`, forwarded to host `8888`
-- `socks5` on guest `1080`, forwarded to host `1088`
+- 3proxy HTTP / HTTPS CONNECT on guest `8118`, forwarded to host `8888`
+- 3proxy SOCKS5 on guest `1080`, forwarded to host `1088`
 - `systemd` for the top-level `/startup.sh` lifecycle
-- `supervisord` for `corplink-service`, `corplink-headless`, `privoxy`, `socks5`, `fixdns`, and `fixsshmtu`
+- `supervisord` for `corplink-service`, `corplink-headless`, `3proxy`, `fixdns`, and `fixsshmtu`
 
-`privoxy.service` and `supervisor.service` are masked in the guest so only `startup.sh` and supervisor own those processes.
+`privoxy.service` and `supervisor.service` are masked in the guest to prevent legacy services from competing with the new runtime.
 
 ## Key files
 

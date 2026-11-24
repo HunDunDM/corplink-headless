@@ -22,12 +22,6 @@ if [ -f /opt/Corplink/load_private.sh ]; then
     . /opt/Corplink/load_private.sh
 fi
 
-# Reapply public privacy rules after local overlays, before services read config.
-if [ -f /opt/Corplink/configure_privoxy.sh ]; then
-    sh /opt/Corplink/configure_privoxy.sh
-    /usr/sbin/privoxy --config-test /etc/privoxy/config
-fi
-
 iptables -t nat -F
 iptables -t nat -A POSTROUTING -j MASQUERADE
 

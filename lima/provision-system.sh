@@ -44,6 +44,10 @@ if [ "${local_checksum}" != "${expected_checksum}" ]; then
 fi
 
 (cd "${RELEASE_DIR}" && grep " ${RUNTIME_ASSET}\$" "${CHECKSUMS_PATH}" | sha256sum -c -)
+if ! tar -tzf "${RUNTIME_TAR_PATH}" | awk '$0 == "3proxy" { found = 1 } END { exit !found }'; then
+    echo "The Latest release does not contain a 3proxy runtime bundle. Publish a release with 3proxy before provisioning this template." >&2
+    exit 1
+fi
 tar -xzf "${RUNTIME_TAR_PATH}" -C "${RELEASE_DIR}"
 
 if [ ! -f "${CORPLINK_DEB_PATH}" ]; then
@@ -53,7 +57,7 @@ fi
 CORPLINK_RUNTIME=vm \
 COMPANY_CODE="${PARAM_COMPANY_CODE:-}" \
 CORPLINK_HEADLESS_BIN="${RELEASE_DIR}/corplink-headless" \
-CORPLINK_SOCKS5_BIN="${RELEASE_DIR}/socks5" \
+CORPLINK_3PROXY_BIN="${RELEASE_DIR}/3proxy" \
 CORPLINK_STARTUP_SCRIPT="${RELEASE_DIR}/startup.sh" \
 CORPLINK_PACKAGE_DEB="${CORPLINK_DEB_PATH}" \
 bash "${RELEASE_DIR}/install_service.sh"

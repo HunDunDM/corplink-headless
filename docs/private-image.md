@@ -25,10 +25,9 @@ private/
   image/
     runtime.env
     rootfs/
-      etc/privoxy/config
-      etc/privoxy/user.action
+      etc/3proxy/http-routes.cfg
     init.d/
-      20-privoxy-check.sh
+      20-local-setup.sh
 ```
 
 The image stores this bundle at `/opt/Corplink/private/image`, beneath a
@@ -42,7 +41,7 @@ Before iptables and supervisord start, `startup.sh`:
 
 1. Loads the existing `/opt/Corplink/runtime.env`, if present.
 2. Copies children of the private `rootfs/` to `/`, preserving file modes.
-   For example, `rootfs/etc/privoxy/config` replaces `/etc/privoxy/config`.
+   For example, `rootfs/etc/3proxy/http-routes.cfg` replaces `/etc/3proxy/http-routes.cfg`.
 3. Sources private `runtime.env` with automatic export. Assignments here override
    inherited environment variables, including those set with `docker run -e`.
 4. Executes `init.d/*.sh` in filename order. Hooks must be executable and have a
@@ -73,22 +72,19 @@ or services. Keep custom initialization scripts under `private/image/init.d/`
 and make them executable. Removing a hook from an already modified container
 does not undo files it created on an earlier start.
 
-## Privoxy example
+## 3proxy upstream routing
 
-To preserve the current proxy configuration, export it from the existing container:
+Add HTTP upstream routes under `private/image/rootfs/etc/3proxy/http-routes.cfg`.
+The file is included before the default direct route. Use an `allow` rule
+followed by its matching `parent` directive:
 
-```sh
-mkdir -p private/image/rootfs/etc private/image/init.d
-docker cp corplink-headless:/etc/privoxy private/image/rootfs/etc/
-cp examples/private-image/init.d/20-privoxy-check.sh private/image/init.d/
-chmod 0755 private/image/init.d/20-privoxy-check.sh
+```text
+allow * * example.com,*.example.com
+parent 1000 http 192.0.2.10 3128
 ```
 
-Copy the whole directory to retain action/filter files referenced by `config`.
-Additional referenced files outside `/etc/privoxy` must also be provided under
-their corresponding `rootfs/` paths. Keep file modes suitable for the service
-user. The sample hook runs `privoxy --config-test` before any proxy starts.
-These commands read the existing container and do not restart it.
+The HTTP routing file also applies to HTTPS CONNECT on port 8118. SOCKS5
+on port 1080 keeps its direct routing.
 
 ## Build and verify
 
@@ -122,7 +118,7 @@ Test loading in a disposable container without starting a VPN or exposing ports:
 ```sh
 docker run --rm --network none --entrypoint /bin/sh corplink:local -ec '
   . /opt/Corplink/load_private.sh
-  /usr/sbin/privoxy --config-test /etc/privoxy/config
+  ls -la /opt/Corplink/private/image
 '
 ```
 

@@ -52,14 +52,20 @@ provision:
 
 probes:
   - mode: readiness
-    description: corplink runtime stack installed
+    description: corplink runtime and 3proxy listeners ready
     script: |
       #!/bin/bash
       set -euo pipefail
       test -x /opt/Corplink/corplink-headless
       test -x /opt/Corplink/corplink-service
-      test -x /usr/local/bin/socks5
+      test -x /opt/3proxy/3proxy
+      test -x /opt/3proxy/launch.sh
       systemctl is-active --quiet corplink-headless.service
+      for port in 8118 1080; do
+        listeners="$(ss -4 -H -ltn "src 0.0.0.0/32 and sport = :${port}")"
+        test -n "${listeners}"
+      done
     hint: |
-      The runtime was not installed correctly.
+      The runtime service must be active and 3proxy must listen on 0.0.0.0:8118 and 0.0.0.0:1080.
       Check /var/log/cloud-init-output.log and `journalctl -u corplink-headless.service`.
+      Check /var/log/supervisor/3proxy.err for proxy startup errors.
