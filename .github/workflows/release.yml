@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
   packages: write
 
 env:
@@ -63,65 +63,3 @@ jobs:
           provenance: false
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-
-  runtime-bundles:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        arch:
-          - amd64
-          - arm64
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Build release tarball
-        run: |
-          mkdir -p dist
-          bash ./scripts/package_runtime.sh \
-            "${{ matrix.arch }}" \
-            "dist/corplink-headless-runtime-linux-${{ matrix.arch }}.tar.gz"
-        env:
-          VERSION: ${{ github.ref_name }}
-
-      - name: Upload runtime tarball
-        uses: actions/upload-artifact@v4
-        with:
-          name: runtime-${{ matrix.arch }}
-          path: dist/corplink-headless-runtime-linux-${{ matrix.arch }}.tar.gz
-
-  github-release:
-    runs-on: ubuntu-latest
-    if: github.event_name == 'push'
-    needs:
-      - runtime-bundles
-    steps:
-      - name: Download runtime tarballs
-        uses: actions/download-artifact@v4
-        with:
-          pattern: runtime-*
-          merge-multiple: true
-          path: dist
-
-      - name: Generate checksums
-        run: |
-          (cd dist && sha256sum *.tar.gz > corplink-headless-runtime-sha256sum.txt)
-
-      - name: Publish release assets
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.ref_name }}
-          generate_release_notes: true
-          overwrite_files: true
-          files: |
-            dist/*.tar.gz
-            dist/corplink-headless-runtime-sha256sum.txt

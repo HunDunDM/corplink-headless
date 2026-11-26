@@ -2,10 +2,8 @@
 #
 # Modified from https://github.com/sleepymole/docker-corplink
 
-# Keep this script reusable for both the container image and the Lima/macOS VM
-# release bundle while preserving the existing docker guardrails.
-if [ -z "${CONTAINER:-}" ] && [ "${CORPLINK_RUNTIME:-}" != "vm" ]; then
-    echo "Neither CONTAINER=1 nor CORPLINK_RUNTIME=vm is set"
+if [ -z "${CONTAINER:-}" ]; then
+    echo "CONTAINER=1 is not set"
     exit 1
 fi
 
@@ -13,9 +11,6 @@ set -euxo pipefail
 
 readonly CORPLINK_DIR="/opt/Corplink"
 readonly SUPERVISOR_CONF_DIR="/etc/supervisor/conf.d"
-readonly SYSTEMD_UNIT_PATH="/etc/systemd/system/corplink-headless.service"
-readonly RUNTIME_ENV_PATH="${CORPLINK_DIR}/runtime.env"
-readonly STARTUP_TARGET="/startup.sh"
 
 require_file() {
     local file="$1"
@@ -23,31 +18,6 @@ require_file() {
         echo "Required file not found: ${file}" >&2
         exit 1
     fi
-}
-
-shell_quote() {
-    printf "%s" "$1" | sed "s/'/'\"'\"'/g"
-}
-
-ensure_hostname_resolution() {
-    [ "${CORPLINK_RUNTIME:-}" = "vm" ] || return 0
-
-    local host_name short_name
-    host_name="$(hostname)"
-    short_name="$(hostname -s)"
-    if awk -v h1="${host_name}" -v h2="${short_name}" '
-        {
-            for (i = 2; i <= NF; i++) {
-                if ($i == h1 || $i == h2) {
-                    found = 1
-                }
-            }
-        }
-        END { exit found ? 0 : 1 }
-    ' /etc/hosts; then
-        return
-    fi
-    echo "127.0.1.1 ${host_name} ${short_name}" >>/etc/hosts
 }
 
 install_runtime_dependencies() {
@@ -84,59 +54,9 @@ install_runtime_dependencies() {
 }
 
 install_runtime_artifacts() {
+    # The Dockerfile copies corplink-headless, corplink-service and 3proxy in place.
     mkdir -p "${CORPLINK_DIR}"
-
-    if [ -n "${CORPLINK_HEADLESS_BIN:-}" ]; then
-        require_file "${CORPLINK_HEADLESS_BIN}"
-        install -m 0755 "${CORPLINK_HEADLESS_BIN}" "${CORPLINK_DIR}/corplink-headless"
-    fi
-
-    if [ -n "${CORPLINK_3PROXY_BIN:-}" ]; then
-        require_file "${CORPLINK_3PROXY_BIN}"
-        install -D -m 0755 "${CORPLINK_3PROXY_BIN}" /opt/3proxy/3proxy
-    fi
     require_file /opt/3proxy/3proxy
-
-    if [ -n "${CORPLINK_PACKAGE_DEB:-}" ]; then
-        require_file "${CORPLINK_PACKAGE_DEB}"
-        # Follow Dockerfile behavior: extract files from the official package.
-        dpkg-deb -x "${CORPLINK_PACKAGE_DEB}" /
-    fi
-
-    if [ "${CORPLINK_RUNTIME:-}" = "vm" ]; then
-        [ -x "${CORPLINK_DIR}/corplink-headless" ] || {
-            echo "corplink-headless is required for vm runtime" >&2
-            exit 1
-        }
-        [ -x "${CORPLINK_DIR}/corplink-service" ] || {
-            echo "corplink-service was not found after installing the official package" >&2
-            exit 1
-        }
-    fi
-}
-
-install_startup_script() {
-    [ "${CORPLINK_RUNTIME:-}" = "vm" ] || return 0
-
-    if [ -n "${CORPLINK_STARTUP_SCRIPT:-}" ]; then
-        require_file "${CORPLINK_STARTUP_SCRIPT}"
-        install -m 0755 "${CORPLINK_STARTUP_SCRIPT}" "${STARTUP_TARGET}"
-        return
-    fi
-
-    [ -x "${STARTUP_TARGET}" ] || {
-        echo "CORPLINK_STARTUP_SCRIPT is required for vm runtime when ${STARTUP_TARGET} is absent" >&2
-        exit 1
-    }
-}
-
-disable_conflicting_systemd_units() {
-    [ "${CORPLINK_RUNTIME:-}" = "vm" ] || return 0
-    command -v systemctl >/dev/null 2>&1 || return 0
-
-    # /startup.sh runs supervisord itself; keep the distribution unit from starting a second one.
-    systemctl disable --now supervisor.service >/dev/null 2>&1 || true
-    systemctl mask supervisor.service >/dev/null 2>&1 || true
 }
 
 write_supervisor_programs() {
@@ -271,53 +191,6 @@ stdout_logfile=/var/log/fixroute/stdout.log
 EOF
 }
 
-write_vm_runtime_files() {
-    [ "${CORPLINK_RUNTIME:-}" = "vm" ] || return 0
-
-    local escaped_company_code
-    escaped_company_code="$(shell_quote "${COMPANY_CODE:-}")"
-
-    cat <<EOF >"${RUNTIME_ENV_PATH}"
-COMPANY_CODE='${escaped_company_code}'
-CONTAINER=1
-CORPLINK_RUNTIME=vm
-EOF
-    chmod 0600 "${RUNTIME_ENV_PATH}"
-
-    cat <<'EOF' >"${SYSTEMD_UNIT_PATH}"
-[Unit]
-Description=Corplink headless runtime stack
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-EnvironmentFile=-/opt/Corplink/runtime.env
-WorkingDirectory=/opt/Corplink
-ExecStart=/startup.sh
-Restart=always
-RestartSec=5
-KillMode=control-group
-
-[Install]
-WantedBy=multi-user.target
-EOF
-}
-
-enable_vm_runtime() {
-    [ "${CORPLINK_RUNTIME:-}" = "vm" ] || return 0
-    command -v systemctl >/dev/null 2>&1 || return 0
-
-    systemctl daemon-reload
-    systemctl enable corplink-headless.service >/dev/null
-    systemctl restart corplink-headless.service
-}
-
-ensure_hostname_resolution
 install_runtime_dependencies
 install_runtime_artifacts
-install_startup_script
-disable_conflicting_systemd_units
 write_supervisor_programs
-write_vm_runtime_files
-enable_vm_runtime

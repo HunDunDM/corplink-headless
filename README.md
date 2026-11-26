@@ -5,7 +5,28 @@ corplink-headless is a headless client for Corplink VPN.
 Supported runtimes:
 
 - Docker on Linux hosts
-- macOS (Apple Silicon) via Apple Virtualization framework + arm64 Linux guest
+- [Apple container](https://github.com/apple/container) on macOS (Apple silicon)
+
+## Quick start with make
+
+The same targets work on both runtimes: `make` uses Docker on Linux and Apple
+container on macOS (override with `RUNTIME=docker` or `RUNTIME=container`).
+
+```bash
+make up COMPANY_CODE=your_company   # create and start the container
+make logs                           # scan the QR code, watch login
+make status                         # supervised services
+make shell                          # shell inside the container
+make stop                           # stop; login state is kept
+make start                          # start the stopped container again
+make destroy                        # remove the container and its login state
+```
+
+Proxies are published on `127.0.0.1:8888` (HTTP) and `127.0.0.1:1088` (SOCKS5);
+set `PROXY_BIND=0.0.0.0` to expose them on all interfaces. Other variables:
+`IMAGE`, `CONTAINER_NAME` (Docker only, default `corplink`) and
+`DEVICE_HOSTNAME` (default `ubuntu`). Keep `DEVICE_HOSTNAME` unchanged when you
+recreate the container: the Feilian service derives its device ID from it.
 
 ## Usage on Docker (Linux host)
 
@@ -64,71 +85,35 @@ See [private image configuration](docs/private-image.md) for setup, Privoxy
 configuration examples, and validation. These files persist in image layers and
 build caches; keep images containing them private.
 
-## Usage on macOS (Apple Silicon)
+## Usage on macOS (Apple container)
 
-### Prerequisites
-
-1. Install Lima (`limactl`):
-
-```bash
-brew install lima
-```
-
-2. Ensure the repository has a published **Latest** release containing
-   `corplink-headless-runtime-linux-arm64.tar.gz` and
-   `corplink-headless-runtime-sha256sum.txt`. A tag alone or the Feilian client
-   backup prerelease is not enough. Maintainers: see the
-   [release flow](docs/macos-runtime.md#release-flow) to publish these assets.
-
-3. Start Corplink in one command without cloning this repo:
+Apple container runs the same arm64 image in a lightweight VM. It needs an
+Apple silicon Mac and macOS 26 or later.
 
 ```bash
-limactl start \
-  --set '.param.COMPANY_CODE="your_company"' \
-  github:overvenus/corplink-headless/lima/corplink-headless
+container system start
+container run -d \
+  --name=ubuntu \
+  --cap-add=NET_ADMIN \
+  --cap-add=NET_RAW \
+  -p 127.0.0.1:8888:8118 \
+  -p 127.0.0.1:1088:1080 \
+  -e COMPANY_CODE="your_company" \
+  overvenus/corplink:latest
+
+# Scan the QR code
+container exec -it ubuntu less -rf +F /var/log/corplink-headless/stdout.log
 ```
 
-This command will:
+Or use `make up COMPANY_CODE=your_company`. Apple container has no
+`--hostname`; the container name becomes the hostname, which the Feilian service
+uses for its device ID. Keep the name the same (`ubuntu`, matching the Docker
+example) whenever you recreate the container; `make` names it after
+`DEVICE_HOSTNAME`.
 
-- Start an Ubuntu Minimal arm64 VM with Apple Virtualization (`vmType: vz`)
-- Download the latest arm64 runtime bundle published from Git tags
-- Download the official arm64 Corplink package
-- Install the same runtime stack as the Docker image inside the guest
-- Expose host proxies on `127.0.0.1:8888` and `127.0.0.1:1088`
-
-Notes:
-
-- The `github:` template scheme requires Lima 2.x.
-- If GitHub API rate limits affect template resolution, set `GH_TOKEN` or `GITHUB_TOKEN` before running `limactl`.
-
-### Login and daily operations
-
-```bash
-# Watch QR code + login progress
-LIMA_WORKDIR=/ limactl shell corplink-headless sudo less -rf +F /var/log/corplink-headless/stdout.log
-
-# Runtime status
-LIMA_WORKDIR=/ limactl shell corplink-headless sudo systemctl --no-pager status corplink-headless.service
-
-# Open shell inside VM
-LIMA_WORKDIR=/ limactl shell corplink-headless
-
-# Stop VM
-limactl stop corplink-headless
-```
-
-To remove the VM entirely:
-
-```bash
-limactl delete --force corplink-headless
-```
-
-After startup, proxies are exposed on host:
-
-- HTTP: `127.0.0.1:8888`
-- SOCKS5: `127.0.0.1:1088`
-
-See [`docs/macos-runtime.md`](docs/macos-runtime.md) for design and maintenance details.
+Proxies are exposed on `127.0.0.1:8888` (HTTP) and `127.0.0.1:1088` (SOCKS5).
+See [Apple container runtime](docs/apple-container.md) for daily operations,
+private images and limitations.
 
 ## Acknowledgments
 

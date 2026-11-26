@@ -39,16 +39,15 @@ builder copies only its source directories and receives no private files.
 
 Before iptables and supervisord start, `startup.sh`:
 
-1. Loads the existing `/opt/Corplink/runtime.env`, if present.
-2. Copies children of the private `rootfs/` to `/`, preserving file modes.
+1. Copies children of the private `rootfs/` to `/`, preserving file modes.
    For example, `rootfs/etc/3proxy/http-routes.cfg` replaces `/etc/3proxy/http-routes.cfg`.
-3. Sources private `runtime.env` with automatic export. Assignments here override
+2. Sources private `runtime.env` with automatic export. Assignments here override
    inherited environment variables, including those set with `docker run -e`.
-4. Executes `init.d/*.sh` in filename order. Hooks must be executable and have a
+3. Executes `init.d/*.sh` in filename order. Hooks must be executable and have a
    valid shebang. A failure stops startup before managed services launch.
-5. Starts the existing network setup and supervised services.
+4. Starts the existing network setup and supervised services.
 
-Steps 2–4 run on every container start, so hooks should be idempotent. Hooks run
+Steps 1–3 run on every container start, so hooks should be idempotent. Hooks run
 as root in child processes: put environment assignments in `runtime.env` when
 they need to reach the services. A hook's own `export` does not affect its parent.
 The loader exports `CORPLINK_PRIVATE_DIR` for hooks that need to read bundle files.
@@ -56,8 +55,8 @@ When no private image directory exists, startup retains the normal behavior.
 
 `runtime.env` is trusted shell code, not a general dotenv parser. Startup does not
 use shell tracing. Hooks control their own output and should not print secrets.
-This mechanism is integrated into Docker images; it does not add private files
-to the existing macOS/Lima release bundles.
+This mechanism is part of the image, so it applies under both Docker and Apple
+container.
 
 ## Environment configuration
 
@@ -97,7 +96,16 @@ INCLUDE_PRIVATE=1 make build
 
 # Equivalent direct Docker build with a local tag.
 docker build --build-arg INCLUDE_PRIVATE=1 -t corplink:local .
+
+# Build one platform into the local image store and run it.
+# (On macOS, make build always builds arm64 with Apple container.)
+make build INCLUDE_PRIVATE=1 IMAGE=corplink:private PLATFORMS=linux/amd64
+make up COMPANY_CODE=your_company IMAGE=corplink:private
 ```
+
+`make build` loads the result into the local Docker image store only when
+`PLATFORMS` names a single platform; the default multi-platform build stays in
+the Buildx cache.
 
 `INCLUDE_PRIVATE` accepts `0` (default) or `1`. The Makefile passes this environment
 variable as a Docker build argument. A direct `docker build` requires the explicit

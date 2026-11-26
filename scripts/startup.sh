@@ -2,20 +2,12 @@
 #
 # Modified from https://github.com/sleepymole/docker-corplink
 
-if [ -z "${CONTAINER:-}" ] && [ "${CORPLINK_RUNTIME:-}" != "vm" ]; then
-    echo "Neither CONTAINER=1 nor CORPLINK_RUNTIME=vm is set"
+if [ -z "${CONTAINER:-}" ]; then
+    echo "CONTAINER=1 is not set"
     exit 1
 fi
 
 set -e
-
-# macOS VM runtime stores persistent env here. Export before launching supervisord
-# so every managed process (especially corplink-headless) receives COMPANY_CODE.
-if [ -f /opt/Corplink/runtime.env ]; then
-    set -a
-    . /opt/Corplink/runtime.env
-    set +a
-fi
 
 # Apply local files and hooks before any managed process reads its config.
 if [ -f /opt/Corplink/load_private.sh ]; then
