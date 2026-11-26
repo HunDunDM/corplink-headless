@@ -38,7 +38,7 @@ mkdir -p "$(dirname "${OUTPUT_TAR}")"
 sh "${SCRIPT_DIR}/fetch_3proxy.sh" "${ARCH}" "${tmp_dir}/3proxy"
 install -m 0755 "${REPO_ROOT}/scripts/install_service.sh" "${tmp_dir}/install_service.sh"
 install -m 0755 "${REPO_ROOT}/scripts/startup.sh" "${tmp_dir}/startup.sh"
-install -m 0644 "${SCRIPT_DIR}/3proxy.cfg" "${SCRIPT_DIR}/3proxy-launch.sh" "${tmp_dir}/"
+install -m 0644 "${SCRIPT_DIR}/3proxy.cfg" "${tmp_dir}/"
 printf '%s\n' "${VERSION}" >"${tmp_dir}/VERSION"
 
 tar -C "${tmp_dir}" -czf "${OUTPUT_TAR}" \
@@ -47,5 +47,4 @@ tar -C "${tmp_dir}" -czf "${OUTPUT_TAR}" \
     install_service.sh \
     startup.sh \
     3proxy.cfg \
-    3proxy-launch.sh \
     VERSION

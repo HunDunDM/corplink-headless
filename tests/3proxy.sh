@@ -11,7 +11,7 @@ fi
 docker run --rm -i --network none --user nobody --entrypoint /bin/sh "$image" -ec '
     test ! -x /usr/local/bin/socks5
     test -z "$(command -v privoxy)"
-    /opt/3proxy/launch.sh /etc/3proxy/3proxy.cfg &
+    /opt/3proxy/3proxy /etc/3proxy/3proxy.cfg &
     exec python3 -
 ' <<'PY'
 import http.client

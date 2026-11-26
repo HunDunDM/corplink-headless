@@ -44,7 +44,7 @@ On every pushed Git tag, GitHub Actions now:
 
 - Builds and pushes a multi-arch Docker image for `linux/amd64` and `linux/arm64`.
 - Builds `corplink-headless` and downloads a checksum-pinned 3proxy binary for `linux/amd64` and `linux/arm64`.
-- Packages each architecture into a release tarball together with `install_service.sh`, `startup.sh` and the 3proxy launcher and configuration.
+- Packages each architecture into a release tarball together with `install_service.sh`, `startup.sh` and the 3proxy configuration.
 - Publishes the tarballs plus a checksum file as GitHub Release assets.
 
 The Docker publish job expects repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`.
@@ -66,7 +66,7 @@ Inside the guest, the provision step installs and runs:
 - `systemd` for the top-level `/startup.sh` lifecycle
 - `supervisord` for `corplink-service`, `corplink-headless`, `3proxy`, `fixdns`, and `fixsshmtu`
 
-`privoxy.service` and `supervisor.service` are masked in the guest to prevent legacy services from competing with the new runtime.
+`supervisor.service` is masked in the guest so the distribution's supervisord does not compete with the one started by `/startup.sh`.
 
 ## Key files
 

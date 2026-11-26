@@ -59,7 +59,6 @@ probes:
       test -x /opt/Corplink/corplink-headless
       test -x /opt/Corplink/corplink-service
       test -x /opt/3proxy/3proxy
-      test -x /opt/3proxy/launch.sh
       systemctl is-active --quiet corplink-headless.service
       for port in 8118 1080; do
         listeners="$(ss -4 -H -ltn "src 0.0.0.0/32 and sport = :${port}")"

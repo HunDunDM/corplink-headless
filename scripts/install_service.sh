@@ -62,10 +62,10 @@ install_runtime_dependencies() {
         iputils-ping
         less
         ca-certificates
+        # 3proxy runtime libraries
+        libssl3t64
+        libpcre2-8-0
     )
-    if [ "${CORPLINK_RUNTIME:-}" = "vm" ]; then
-        packages+=(libssl3t64 libpcre2-8-0)
-    fi
     local missing_packages=()
     local package
 
@@ -134,12 +134,9 @@ disable_conflicting_systemd_units() {
     [ "${CORPLINK_RUNTIME:-}" = "vm" ] || return 0
     command -v systemctl >/dev/null 2>&1 || return 0
 
-    local unit
-    for unit in privoxy.service supervisor.service; do
-        # Disable legacy standalone services before supervisord starts.
-        systemctl disable --now "${unit}" >/dev/null 2>&1 || true
-        systemctl mask "${unit}" >/dev/null 2>&1 || true
-    done
+    # /startup.sh runs supervisord itself; keep the distribution unit from starting a second one.
+    systemctl disable --now supervisor.service >/dev/null 2>&1 || true
+    systemctl mask supervisor.service >/dev/null 2>&1 || true
 }
 
 write_supervisor_programs() {
@@ -168,18 +165,15 @@ stdout_logfile=/var/log/corplink-headless/stdout.log
 priority=2
 EOF
 
-    # Replace legacy supervisor programs when provisioning an existing guest.
-    rm -f "${SUPERVISOR_CONF_DIR}/privoxy.conf" "${SUPERVISOR_CONF_DIR}/socks5.conf"
     local script_dir
     script_dir="$(dirname "${BASH_SOURCE[0]}")"
-    install -D -m 0755 "${script_dir}/3proxy-launch.sh" /opt/3proxy/launch.sh
     install -D -m 0644 "${script_dir}/3proxy.cfg" /etc/3proxy/3proxy.cfg
     if [ ! -e /etc/3proxy/http-routes.cfg ]; then
         install -m 0644 /dev/null /etc/3proxy/http-routes.cfg
     fi
     cat <<EOF >"${SUPERVISOR_CONF_DIR}/3proxy.conf"
 [program:3proxy]
-command=/opt/3proxy/launch.sh /etc/3proxy/3proxy.cfg
+command=/opt/3proxy/3proxy /etc/3proxy/3proxy.cfg
 user=nobody
 autostart=true
 autorestart=true
