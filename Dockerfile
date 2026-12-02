@@ -1,7 +1,7 @@
 ARG INCLUDE_PRIVATE=0
 
 # Stage 1: Build linux/$TARGETARCH artifacts on the build platform.
-FROM --platform=$BUILDPLATFORM golang:1.24 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.4 AS builder
 
 ARG TARGETARCH
 ARG CORPLINK_DEB_AMD64_URL="https://oss-s3.ifeilian.com/linux/FeiLian_Linux_v2.0.9_r615_97b98b.deb"
