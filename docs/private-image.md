@@ -8,7 +8,8 @@ repository. The parent repository tracks only its URL and commit, not its files.
 The existing multi-platform Dockerfile requires BuildKit/Buildx as before. Other documents,
 evidence and Git metadata under `private/` are excluded from the Docker context.
 
-Initialize the submodule before building with private files, using an account with access:
+To use the configuration tracked in the private repository, initialize the
+submodule with an account that has access:
 
 ```sh
 git submodule update --init private
@@ -59,18 +60,23 @@ use shell tracing. Hooks control their own output and should not print secrets.
 This mechanism is part of the image, so it applies under both Docker and Apple
 container.
 
-## Environment configuration
+## Start with the public example
+
+`private-example/image/` mirrors the layout above and uses sample values. You
+can copy it into `private/image/` with the submodule left uninitialized. The
+copy prompts before replacing existing files.
 
 ```sh
 mkdir -p private/image
-cp examples/private-image/runtime.env.example private/image/runtime.env
+cp -Ri private-example/image/. private/image/
 chmod 0600 private/image/runtime.env
 ```
 
-Edit this local shell file to provide environment values needed by your hooks
-or services. Keep custom initialization scripts under `private/image/init.d/`
-and make them executable. Removing a hook from an already modified container
-does not undo files it created on an earlier start.
+The example hook writes `PRIVATE_EXAMPLE_VALUE` from `runtime.env` to
+`/run/corplink-private-example`. The example routing file contains commented
+rules. Edit the copied files for your setup. Keep custom initialization scripts
+under `private/image/init.d/` and make them executable. Removing a hook from an
+already modified container does not undo files it created on an earlier start.
 
 ## 3proxy upstream routing
 

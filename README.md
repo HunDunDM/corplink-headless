@@ -82,9 +82,10 @@ repository; its Git metadata, documents and evidence are excluded from the
 Docker context. Initialize it with `git submodule update --init private`
 using an account with access to that repository.
 
-See [private image configuration](docs/private-image.md) for setup, Privoxy
-configuration examples, and validation. These files persist in image layers and
-build caches; keep images containing them private.
+Copy the public template in `private-example/image/` into `private/image/` to
+get started. Local files persist in image layers and build caches, so keep images
+containing them private. See [private image configuration](docs/private-image.md)
+for setup, 3proxy routing examples, and validation.
 
 ## Usage on macOS (Apple container)
 
