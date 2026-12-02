@@ -39,8 +39,8 @@ docker run -d \
   --device=/dev/net/tun \
   --cap-add=NET_ADMIN \
   --shm-size=512m \
-  -p 8888:8118 \
-  -p 1088:1080 \
+  -p 127.0.0.1:8888:8118 \
+  -p 127.0.0.1:1088:1080 \
   -e COMPANY_CODE="your_company" \
   overvenus/corplink:latest
 ```
