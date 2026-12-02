@@ -1,7 +1,8 @@
 # Local private image configuration
 
-Builds exclude private files by default. Set `INCLUDE_PRIVATE=1` when running
-`make build` to include the files under `private/image/`.
+Builds exclude private files by default. Run
+`make build INCLUDE_PRIVATE=1 IMAGE=corplink:private` to build an image with the
+files in `private/image/`.
 The `private/` directory is a Git submodule backed by a separate private
 repository. The parent repository tracks only its URL and commit, not its files.
 The existing multi-platform Dockerfile requires BuildKit/Buildx as before. Other documents,
@@ -92,7 +93,7 @@ on port 1080 keeps its direct routing.
 make build
 
 # Explicitly include the private bundle.
-INCLUDE_PRIVATE=1 make build
+make build INCLUDE_PRIVATE=1 IMAGE=corplink:private
 
 # Equivalent direct Docker build with a local tag.
 docker build --build-arg INCLUDE_PRIVATE=1 -t corplink:local .
@@ -108,8 +109,9 @@ make up COMPANY_CODE=your_company IMAGE=corplink:private
 the Buildx cache.
 
 `INCLUDE_PRIVATE` accepts `0` (default) or `1`. The Makefile passes this environment
-variable as a Docker build argument. A direct `docker build` requires the explicit
-build argument; setting a host environment variable alone does not enable it.
+variable as a Docker build argument and rejects the public `latest` tags for private
+builds. For a direct `docker build`, pass the build argument and supply a separate
+local tag with `-t`.
 The default final stage does not inherit any layer that copies private files.
 
 ```sh

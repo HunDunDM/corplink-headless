@@ -71,8 +71,9 @@ The proxy test requires Python 3 and Docker on Linux.
 ### Private scripts and configuration
 
 Put local files in `private/image/`. Builds exclude private files by default.
-Use `INCLUDE_PRIVATE=1 make build` to include them, or pass
-`--build-arg INCLUDE_PRIVATE=1` directly to `docker build`.
+Use `make build INCLUDE_PRIVATE=1 IMAGE=corplink:private` to include them under
+a separate local tag. With `docker build`, pass `--build-arg INCLUDE_PRIVATE=1`
+and choose a local tag with `-t`.
 On startup, before VPN and proxy services start,
 the image copies `rootfs/` over the container filesystem, sources `runtime.env`,
 and runs executable `init.d/*.sh` hooks in filename order. An unsuccessful hook
