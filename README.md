@@ -18,10 +18,15 @@ Set `RUNTIME` in `config.env` to choose Docker or Apple container. With
 `RUNTIME=auto`, `make` selects Docker on Linux and Apple container on macOS.
 `GOPROXY` controls Go module downloads when building the image.
 
-Build the image from this checkout before starting it. For Apple container, run
-`container system start` and then `make build`. With Docker, specify a single
-platform for a local build, for example `make build PLATFORMS=linux/amd64` or
-`make build PLATFORMS=linux/arm64`.
+`make install` installs Apple container if needed and initializes its Linux
+kernel. In Docker mode, it checks that the Docker engine is available. If an
+existing Apple container installation is stopped, run `container system start`
+before building or bringing up a container.
+
+`make build` uses the selected runtime's default builder and stores
+`corplink-headless:local` in its local image store. Docker builds for the
+engine's default architecture. Apple container builds for ARM64. `make up`
+builds the image automatically when it is missing from that store.
 
 ```bash
 make up                             # create and start the container
@@ -44,18 +49,20 @@ its device ID from it.
 
 ## Usage on Docker (Linux host)
 
-1. Run the container as a daemon with the shared proxy port published.
+1. Build the local image and run the container with the shared proxy port published.
 
 ```bash
+make build RUNTIME=docker
 docker run -d \
   --name=corplink \
   --hostname=ubuntu \
+  --restart=always \
   --device=/dev/net/tun \
   --cap-add=NET_ADMIN \
   --shm-size=512m \
   -p 127.0.0.1:8888:8888 \
   -e COMPANY_CODE="your_company" \
-  overvenus/corplink:latest
+  corplink-headless:local
 ```
 
 2. Configure corplink.
@@ -85,13 +92,14 @@ Apple silicon Mac and macOS 26 or later.
 
 ```bash
 container system start
+make build RUNTIME=container
 container run -d \
   --name=ubuntu \
   --cap-add=NET_ADMIN \
   --cap-add=NET_RAW \
   -p 127.0.0.1:8888:8888 \
   -e COMPANY_CODE="your_company" \
-  overvenus/corplink:latest
+  corplink-headless:local
 
 # Scan the QR code
 container exec -it ubuntu less -rf +F /var/log/corplink-headless/stdout.log

@@ -1,9 +1,8 @@
 # Apple container runtime (macOS)
 
 [Apple container](https://github.com/apple/container) runs each Linux container
-in its own lightweight VM through the Virtualization framework. corplink-headless
-uses the same multi-arch image as Docker; on Apple silicon the arm64 variant is
-selected, which contains the arm64 Feilian service.
+in its own lightweight VM through the Virtualization framework. It builds the
+ARM64 Corplink image locally from the same Dockerfile used by Docker.
 
 Requirements: an Apple silicon Mac, macOS 26 or later (container networking
 needs it), and the `container` CLI.
@@ -15,21 +14,26 @@ starting the container. `PROXY_PORT` defaults to `8888` and serves both HTTP and
 SOCKS5 on the same port.
 
 ```bash
-container system start
-make build
+make install
 make up
 ```
 
-With `RUNTIME=auto`, `make` selects Apple container on macOS. To run directly
-with both proxies published, use the following commands.
+With `RUNTIME=auto`, `make` selects Apple container on macOS. `make install`
+installs Apple container and initializes it when the tool is missing. If an
+existing installation is not running, `make up` reports the problem and you
+can start it with `container system start`. `make up` then builds the local
+image if needed and starts the proxy container.
+
+To run directly with both proxies published, use the following commands.
 
 ```bash
 container system start
+make build RUNTIME=container
 container run -d --name ubuntu \
   --cap-add NET_ADMIN --cap-add NET_RAW \
   -p 127.0.0.1:8888:8888 \
   -e COMPANY_CODE=your_company \
-  overvenus/corplink:latest
+  corplink-headless:local
 ```
 
 - `NET_ADMIN` lets the Feilian service create its TUN interface and routes.
@@ -38,7 +42,7 @@ container run -d --name ubuntu \
   `127.0.0.1:31080`/`31443` inside the container for browser quick login; these
   are not published.
 - `make` variables: `DEVICE_HOSTNAME` (default `ubuntu`, also the container
-  name), `IMAGE` (default `overvenus/corplink:latest`) and `PROXY_BIND`
+  name), `IMAGE` (default `corplink-headless:local`) and `PROXY_BIND`
   (default `127.0.0.1`).
 
 ## Container name and device ID
