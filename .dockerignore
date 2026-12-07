@@ -2,3 +2,4 @@ _tools
 corplink-headless
 .git
 .codex
+/config.env

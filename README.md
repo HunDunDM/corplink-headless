@@ -9,11 +9,22 @@ Supported runtimes:
 
 ## Quick start with make
 
-The same targets work on both runtimes: `make` uses Docker on Linux and Apple
-container on macOS (override with `RUNTIME=docker` or `RUNTIME=container`).
+Copy `config.env.example` to `config.env` and set `COMPANY_CODE` to your company
+code. If the file is missing, the first `make up` creates it and prompts you to
+edit it before starting a container. Use unquoted `KEY=value` assignments as in
+the example.
+
+Set `RUNTIME` in `config.env` to choose Docker or Apple container. With
+`RUNTIME=auto`, `make` selects Docker on Linux and Apple container on macOS.
+`GOPROXY` controls Go module downloads when building the image.
+
+Build the image from this checkout before starting it. For Apple container, run
+`container system start` and then `make build`. With Docker, specify a single
+platform for a local build, for example `make build PLATFORMS=linux/amd64` or
+`make build PLATFORMS=linux/arm64`.
 
 ```bash
-make up COMPANY_CODE=your_company   # create and start the container
+make up                             # create and start the container
 make logs                           # scan the QR code, watch login
 make status                         # supervised services
 make shell                          # shell inside the container
@@ -22,15 +33,18 @@ make start                          # start the stopped container again
 make destroy                        # remove the container and its login state
 ```
 
-Proxies are published on `127.0.0.1:8888` (HTTP) and `127.0.0.1:1088` (SOCKS5);
-set `PROXY_BIND=0.0.0.0` to expose them on all interfaces. Other variables:
-`IMAGE`, `CONTAINER_NAME` (Docker only, default `corplink`) and
-`DEVICE_HOSTNAME` (default `ubuntu`). Keep `DEVICE_HOSTNAME` unchanged when you
-recreate the container: the Feilian service derives its device ID from it.
+HTTP and SOCKS5 share `127.0.0.1:8888`. Select either protocol in each client.
+`PROXY_PORT` changes the shared host port. `PROXY_BIND=0.0.0.0` exposes the
+listener on all interfaces. The 3proxy `auto` listener also recognizes raw TLS
+and routes it by SNI.
+Other Make variables include `IMAGE`, `CONTAINER_NAME` (Docker only, default
+`corplink`) and `DEVICE_HOSTNAME` (default `ubuntu`). Keep `DEVICE_HOSTNAME`
+unchanged when you recreate the container because the Feilian service derives
+its device ID from it.
 
 ## Usage on Docker (Linux host)
 
-1. Run the container as a daemon.
+1. Run the container as a daemon with the shared proxy port published.
 
 ```bash
 docker run -d \
@@ -39,8 +53,7 @@ docker run -d \
   --device=/dev/net/tun \
   --cap-add=NET_ADMIN \
   --shm-size=512m \
-  -p 127.0.0.1:8888:8118 \
-  -p 127.0.0.1:1088:1080 \
+  -p 127.0.0.1:8888:8888 \
   -e COMPANY_CODE="your_company" \
   overvenus/corplink:latest
 ```
@@ -53,8 +66,8 @@ docker exec -it corplink less -rf +F /var/log/corplink-headless/stdout.log
 # Quit less if it prints "login success, company code: xxx"
 ```
 
-3. Access corplink network via http proxy: localhost:8888 or socks5 proxy: localhost:1088.
-  You can also route traffic to the container. The container will do SNAT for all traffic sent to it.
+3. Access the Corplink network through an HTTP or SOCKS5 proxy at `127.0.0.1:8888`.
+   You can also route traffic to the container. The container will do SNAT for all traffic sent to it.
 
 ### HTTP request privacy
 
@@ -76,8 +89,7 @@ container run -d \
   --name=ubuntu \
   --cap-add=NET_ADMIN \
   --cap-add=NET_RAW \
-  -p 127.0.0.1:8888:8118 \
-  -p 127.0.0.1:1088:1080 \
+  -p 127.0.0.1:8888:8888 \
   -e COMPANY_CODE="your_company" \
   overvenus/corplink:latest
 
@@ -85,15 +97,15 @@ container run -d \
 container exec -it ubuntu less -rf +F /var/log/corplink-headless/stdout.log
 ```
 
-Or use `make up COMPANY_CODE=your_company`. Apple container has no
+Or set `COMPANY_CODE` in `config.env` and run `make up`. Apple container has no
 `--hostname`; the container name becomes the hostname, which the Feilian service
 uses for its device ID. Keep the name the same (`ubuntu`, matching the Docker
 example) whenever you recreate the container; `make` names it after
 `DEVICE_HOSTNAME`.
 
-Proxies are exposed on `127.0.0.1:8888` (HTTP) and `127.0.0.1:1088` (SOCKS5).
-See [Apple container runtime](docs/apple-container.md) for daily operations
-and limitations.
+The direct command above publishes both protocols on `127.0.0.1:8888`.
+See [Apple container runtime](docs/apple-container.md) for daily operations and
+limitations.
 
 ## Acknowledgments
 

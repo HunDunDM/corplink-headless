@@ -18,7 +18,7 @@ RUN set -eux; \
 WORKDIR /app
 
 COPY go.mod go.sum ./
-ENV GOPROXY=https://goproxy.cn
+ARG GOPROXY=direct
 RUN go mod download
 
 COPY main.go ./

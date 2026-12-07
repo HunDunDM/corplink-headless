@@ -10,24 +10,31 @@ needs it), and the `container` CLI.
 
 ## Start
 
+Copy `config.env.example` to `config.env` and set `COMPANY_CODE` before
+starting the container. `PROXY_PORT` defaults to `8888` and serves both HTTP and
+SOCKS5 on the same port.
+
 ```bash
-make up COMPANY_CODE=your_company
+container system start
+make build
+make up
 ```
 
-On macOS `make` selects Apple container automatically. This runs:
+With `RUNTIME=auto`, `make` selects Apple container on macOS. To run directly
+with both proxies published, use the following commands.
 
 ```bash
 container system start
 container run -d --name ubuntu \
   --cap-add NET_ADMIN --cap-add NET_RAW \
-  -p 127.0.0.1:8888:8118 -p 127.0.0.1:1088:1080 \
+  -p 127.0.0.1:8888:8888 \
   -e COMPANY_CODE=your_company \
   overvenus/corplink:latest
 ```
 
 - `NET_ADMIN` lets the Feilian service create its TUN interface and routes.
   `NET_RAW` is needed in addition for the `iptables` NAT rule in `startup.sh`.
-- Ports are published on `127.0.0.1` only. The Feilian service also listens on
+- The proxy port is published on `127.0.0.1` only. The Feilian service also listens on
   `127.0.0.1:31080`/`31443` inside the container for browser quick login; these
   are not published.
 - `make` variables: `DEVICE_HOSTNAME` (default `ubuntu`, also the container
