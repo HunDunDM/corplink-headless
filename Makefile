@@ -1,5 +1,3 @@
-INCLUDE_PRIVATE ?= 0
-
 # Container runtime: Docker on Linux, Apple container on macOS.
 RUNTIME ?= $(if $(filter Darwin,$(shell uname -s)),container,docker)
 DOCKERHUB_IMAGE := overvenus/corplink
@@ -39,26 +37,12 @@ endif
 
 .PHONY: build test up start stop logs status shell destroy
 
-# Build the image, e.g. a local private one:
-#   make build INCLUDE_PRIVATE=1 IMAGE=corplink:private PLATFORMS=linux/amd64
 build:
-	@case "$(INCLUDE_PRIVATE)" in 0|1) ;; *) echo 'INCLUDE_PRIVATE must be 0 or 1' >&2; exit 1 ;; esac
-	@if [ "$(INCLUDE_PRIVATE)" = 1 ]; then \
-		image="$(strip $(IMAGE))"; \
-		case "$$image" in \
-			docker.io/*|index.docker.io/*|registry-1.docker.io/*) image="$${image#*/}" ;; \
-		esac; \
-		case "$${image%:latest}" in \
-			''|$(DOCKERHUB_IMAGE)|ghcr.io/overvenus/corplink-headless) \
-				echo 'Set IMAGE to a separate tag for the private build, such as IMAGE=corplink:private.' >&2; \
-				exit 1 ;; \
-		esac; \
-	fi
-	$(build_cmd) --build-arg INCLUDE_PRIVATE=$(INCLUDE_PRIVATE) -t "$(IMAGE)" .
+	$(build_cmd) -t "$(IMAGE)" .
 
 test:
 	@set -e; \
-	for test_script in $(wildcard tests/*.sh private/tests/*.sh); do \
+	for test_script in $(wildcard tests/*.sh); do \
 		printf 'Running %s\n' "$$test_script"; \
 		bash "$$test_script"; \
 	done

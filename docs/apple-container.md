@@ -58,18 +58,6 @@ Apple container has no restart policy. After a reboot or logout, run
 `make start`. A stopped container keeps its filesystem, including the
 Feilian login state; `make destroy` removes it.
 
-## Private images
-
-Build locally with private files and run that tag:
-
-```bash
-make build INCLUDE_PRIVATE=1 IMAGE=corplink:private
-make up COMPANY_CODE=your_company IMAGE=corplink:private
-```
-
-`private/image` is loaded at startup exactly as under Docker; see
-[private image configuration](private-image.md).
-
 ## Not yet verified on Apple container
 
 The image is tested under Docker on Linux. These Apple container specifics have

@@ -1,5 +1,3 @@
-ARG INCLUDE_PRIVATE=0
-
 # Stage 1: Build linux/$TARGETARCH artifacts on the build platform.
 FROM --platform=$BUILDPLATFORM golang:1.27.4 AS builder
 
@@ -46,8 +44,6 @@ COPY --from=builder /opt/Corplink/corplink-service /opt/Corplink/
 COPY ./scripts/install_service.sh ./scripts/3proxy.cfg /opt/Corplink/
 RUN bash /opt/Corplink/install_service.sh  && rm /opt/Corplink/install_service.sh
 COPY ./scripts/startup.sh /
-COPY ./scripts/load_private.sh /opt/Corplink/load_private.sh
-RUN mkdir -p /opt/Corplink/private && chmod 0700 /opt/Corplink/private
 
 WORKDIR /opt/Corplink
 USER root
@@ -55,13 +51,3 @@ USER root
 ENV COMPANY_CODE=""
 
 ENTRYPOINT ["/startup.sh"]
-
-# Optional private bundle: the default branch never copies private files.
-FROM runtime AS private-0
-
-FROM runtime AS private-1
-# Only private/image and the empty placeholder pass .dockerignore.
-COPY private/ /opt/Corplink/private/
-RUN chmod 0700 /opt/Corplink/private
-
-FROM private-${INCLUDE_PRIVATE} AS final

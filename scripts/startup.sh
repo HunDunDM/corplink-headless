@@ -9,11 +9,6 @@ fi
 
 set -e
 
-# Apply local files and hooks before any managed process reads its config.
-if [ -f /opt/Corplink/load_private.sh ]; then
-    . /opt/Corplink/load_private.sh
-fi
-
 iptables -t nat -F
 iptables -t nat -A POSTROUTING -j MASQUERADE
 

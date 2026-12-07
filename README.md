@@ -59,33 +59,11 @@ docker exec -it corplink less -rf +F /var/log/corplink-headless/stdout.log
 ### HTTP request privacy
 
 3proxy removes `Forwarded`, `X-Forwarded-*`, `Via`, `X-Real-IP`
-and other client/proxy identity headers. These public rules also apply after
-private configuration overlays. Authentication, cookies and normal application
-headers are retained. HTTPS CONNECT traffic remains encrypted and cannot be
-filtered this way; an upstream proxy may add headers after Privoxy forwards a
-request.
+and other client/proxy identity headers. Authentication, cookies and normal
+application headers are retained. HTTPS CONNECT traffic remains encrypted.
 
 Run `make test` to verify header filtering with a local HTTP echo server.
 The proxy test requires Python 3 and Docker on Linux.
-
-### Private scripts and configuration
-
-Put local files in `private/image/`. Builds exclude private files by default.
-Use `make build INCLUDE_PRIVATE=1 IMAGE=corplink:private` to include them under
-a separate local tag. With `docker build`, pass `--build-arg INCLUDE_PRIVATE=1`
-and choose a local tag with `-t`.
-On startup, before VPN and proxy services start,
-the image copies `rootfs/` over the container filesystem, sources `runtime.env`,
-and runs executable `init.d/*.sh` hooks in filename order. An unsuccessful hook
-stops startup. The `private/` submodule keeps these files in a separate private
-repository; its Git metadata, documents and evidence are excluded from the
-Docker context. Initialize it with `git submodule update --init private`
-using an account with access to that repository.
-
-Copy the public template in `private-example/image/` into `private/image/` to
-get started. Local files persist in image layers and build caches, so keep images
-containing them private. See [private image configuration](docs/private-image.md)
-for setup, 3proxy routing examples, and validation.
 
 ## Usage on macOS (Apple container)
 
@@ -114,8 +92,8 @@ example) whenever you recreate the container; `make` names it after
 `DEVICE_HOSTNAME`.
 
 Proxies are exposed on `127.0.0.1:8888` (HTTP) and `127.0.0.1:1088` (SOCKS5).
-See [Apple container runtime](docs/apple-container.md) for daily operations,
-private images and limitations.
+See [Apple container runtime](docs/apple-container.md) for daily operations
+and limitations.
 
 ## Acknowledgments
 
