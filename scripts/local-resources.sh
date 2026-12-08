@@ -131,7 +131,7 @@ case "$action:$runtime" in
     *) exit 2 ;;
 esac
 
-if [ "$runtime" = container ]; then
+cleanup_apple_containers() {
     sh ./scripts/apple-launch-agent.sh proxy-remove "$name" "$managed_label"
     if [ "$action" = uninstall ]; then
         # The current name may differ from earlier project instances.
@@ -166,7 +166,9 @@ if [ "$runtime" = container ]; then
     done <<EOF
 $all
 EOF
-else
+}
+
+cleanup_docker_containers() {
     all="$(docker_containers)"
     while read -r id actual_name; do
         [ -n "$id" ] || continue
@@ -184,12 +186,10 @@ else
     done <<EOF
 $all
 EOF
-fi
+}
 
-[ "$action" != stop ] || exit 0
-
-removal_failed=0
-if [ "$runtime" = docker ]; then
+cleanup_docker_images() {
+    removal_failed=0
     images="$(docker image ls --all --no-trunc --filter "label=$managed_label" \
         --format '{{if eq .Tag "<none>"}}{{.ID}}{{else}}{{.Repository}}:{{.Tag}}{{end}}')"
     while IFS= read -r image; do
@@ -213,7 +213,11 @@ if [ "$runtime" = docker ]; then
     done <<EOF
 $images
 EOF
-else
+    return "$removal_failed"
+}
+
+cleanup_apple_images() {
+    removal_failed=0
     images="$(container image list --format json)"
     remaining="$(apple_containers)"
     referenced_digests="$(while IFS= read -r id; do
@@ -246,8 +250,22 @@ EOF
         done
         index=$((index + 1))
     done
-fi
-if [ "$runtime" = container ] && [ "$action" = uninstall ] && [ "$removal_failed" = 0 ]; then
-    echo 'Apple container can be uninstalled manually with /usr/local/bin/uninstall-container.sh -k for the official package.'
-fi
-exit "$removal_failed"
+    return "$removal_failed"
+}
+
+case "$runtime" in
+    docker) cleanup_docker_containers ;;
+    container) cleanup_apple_containers ;;
+esac
+
+[ "$action" != stop ] || exit 0
+
+case "$runtime" in
+    docker) cleanup_docker_images ;;
+    container)
+        cleanup_apple_images
+        if [ "$action" = uninstall ]; then
+            echo 'Apple container can be uninstalled manually with /usr/local/bin/uninstall-container.sh -k for the official package.'
+        fi
+        ;;
+esac
