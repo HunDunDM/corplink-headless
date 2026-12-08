@@ -43,10 +43,14 @@ func GetVpnStatus(ctx context.Context, cli State) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("failed to getVpnStatus: %w", err)
 	}
-	if resp.Code != 0 {
-		return false, fmt.Errorf("failed to getVpnStatus: %s", resp.Message)
+	if resp.GetCode() != 0 {
+		return false, fmt.Errorf("failed to getVpnStatus: %s", resp.GetMessage())
 	}
-	return resp.Data.Status == proto.VpnStatus_Connected, nil
+	data := resp.GetData()
+	if data == nil {
+		return false, fmt.Errorf("failed to getVpnStatus: response has no VPN status data")
+	}
+	return data.GetStatus() == proto.VpnStatus_Connected, nil
 }
 
 func (s *connectState) Execute(ctx context.Context, cli State) error {

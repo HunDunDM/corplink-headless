@@ -8,7 +8,9 @@ runtime := $(if $(filter Darwin,$(shell uname -s)),container,docker)
 endif
 
 IMAGE ?= corplink-headless:local
-managed_label := io.github.overvenus.corplink-headless.managed=true
+CONTAINER_NAME ?= corplink-headless
+resource_label_prefix := io.github.overvenus.corplink-headless
+managed_label := $(resource_label_prefix).managed=true
 FORCE ?= 0
 # corplink-service derives part of its device ID from the hostname; keep it
 # stable across recreations so the company server sees the same device.
@@ -18,24 +20,24 @@ PROXY_BIND ?= 127.0.0.1
 proxy_port := $(or $(strip $(PROXY_PORT)),8888)
 company_code := $(strip $(COMPANY_CODE))
 build_goproxy := $(or $(strip $(GOPROXY)),direct)
-export PROXY_BIND proxy_port company_code build_goproxy
+export DEVICE_HOSTNAME PROXY_BIND proxy_port company_code build_goproxy
 
 publish := -p "$$PROXY_BIND:$$proxy_port:8888"
-container_args = --name "$(CONTAINER_NAME)" $(run_args) $(publish) \
+container_args = --name "$(container_name)" $(run_args) $(publish) \
 	--label "$(managed_label)" -e COMPANY_CODE="$$company_code" "$(IMAGE)"
 
 ifeq ($(runtime),docker)
-CONTAINER_NAME ?= corplink
+container_name := $(CONTAINER_NAME)
 run_args := --hostname "$(DEVICE_HOSTNAME)" --restart=always --device /dev/net/tun --cap-add NET_ADMIN --shm-size 512m
 install_runtime = docker info >/dev/null 2>&1 || { echo 'A Docker CLI and a running Docker engine are required.' >&2; exit 1; }
 ensure_runtime = $(install_runtime)
 build_cmd := docker build
 else ifeq ($(runtime),container)
-# Apple container has no --hostname: the container name is the hostname.
-CONTAINER_NAME ?= $(DEVICE_HOSTNAME)
-ifneq ($(CONTAINER_NAME),$(DEVICE_HOSTNAME))
-$(error With Apple container the name is the hostname; set DEVICE_HOSTNAME instead of CONTAINER_NAME)
+# Apple container derives the guest hostname from the first label of its ID.
+ifneq ($(findstring .,$(DEVICE_HOSTNAME)),)
+$(error With Apple container DEVICE_HOSTNAME must be a short hostname without dots)
 endif
+container_name := $(DEVICE_HOSTNAME).$(CONTAINER_NAME)
 # NET_RAW is not a default capability here; startup.sh's iptables NAT rule needs it.
 run_args := --cap-add NET_ADMIN --cap-add NET_RAW
 install_runtime = sh ./scripts/install-container.sh "$(FORCE)"
@@ -48,9 +50,10 @@ endif
 
 .PHONY: build install test check-config start stop logs status shell destroy uninstall
 
-build_image = $(build_cmd) --build-arg GOPROXY="$$build_goproxy" --label "$(managed_label)" -t "$(IMAGE)" .
+build_image = $(build_cmd) --build-arg GOPROXY="$$build_goproxy" --label "$(managed_label)" \
+	--label "$(resource_label_prefix).image-ref=$(IMAGE)" -t "$(IMAGE)" .
 local_resources := sh ./scripts/local-resources.sh
-resource_args = "$(runtime)" "$(CONTAINER_NAME)" "$(managed_label)"
+resource_args = "$(runtime)" "$(container_name)" "$(managed_label)" "$(IMAGE)"
 
 build:
 	@$(ensure_runtime)
@@ -90,13 +93,13 @@ stop:
 
 # Watch login progress and the QR code.
 logs:
-	$(runtime) exec -it "$(CONTAINER_NAME)" less -rf +F /var/log/corplink-headless/stdout.log
+	$(runtime) exec -it "$(container_name)" less -rf +F /var/log/corplink-headless/stdout.log
 
 status:
-	$(runtime) exec "$(CONTAINER_NAME)" supervisorctl status
+	$(runtime) exec "$(container_name)" supervisorctl status
 
 shell:
-	$(runtime) exec -it "$(CONTAINER_NAME)" bash
+	$(runtime) exec -it "$(container_name)" bash
 
 destroy:
 	$(local_resources) destroy $(resource_args)

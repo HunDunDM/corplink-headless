@@ -31,7 +31,7 @@ To run directly with both proxies published, use the following commands.
 ```bash
 container system start
 make build RUNTIME=container
-container run -d --name ubuntu \
+container run -d --name ubuntu.corplink-headless \
   --cap-add NET_ADMIN --cap-add NET_RAW \
   -p 127.0.0.1:8888:8888 \
   -e COMPANY_CODE=your_company \
@@ -43,18 +43,22 @@ container run -d --name ubuntu \
 - The proxy port is published on `127.0.0.1` only. The Feilian service also listens on
   `127.0.0.1:31080`/`31443` inside the container for browser quick login; these
   are not published.
-- `make` variables: `DEVICE_HOSTNAME` (default `ubuntu`, also the container
-  name), `IMAGE` (default `corplink-headless:local`) and `PROXY_BIND`
-  (default `127.0.0.1`).
+- Set `DEVICE_HOSTNAME` for the guest hostname (default `ubuntu`) and
+  `CONTAINER_NAME` for the suffix of the container ID (default
+  `corplink-headless`). `IMAGE` defaults to `corplink-headless:local` and
+  `PROXY_BIND` defaults to `127.0.0.1`.
 
 ## Container name and device ID
 
-Apple container has no `--hostname` option. The container name is its ID and its
-hostname. Without a DMI UUID in the guest, the Feilian service derives part of
-its device ID from the hostname and replaces a stored ID that does not match it.
-Recreating the container under a different name therefore registers a new
-device. Keep `DEVICE_HOSTNAME` stable; `ubuntu` matches the Docker example, so a
-device ID moved from a Docker setup stays valid.
+The Makefile uses `DEVICE_HOSTNAME.CONTAINER_NAME` as the container ID. Apple
+container uses the first label of that ID as the guest hostname, so
+`DEVICE_HOSTNAME` must be a short hostname without dots. Without a DMI UUID in
+the guest, the Feilian service derives part of its device ID from the hostname.
+Keep `DEVICE_HOSTNAME` stable when recreating a container.
+
+If an earlier checkout created a container named `ubuntu`, use that checkout
+to stop it and remove its proxy LaunchAgent before switching. The new ID
+selects a separate container with its own login state.
 
 ## Daily operations
 

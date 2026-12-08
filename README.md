@@ -40,14 +40,29 @@ make destroy                        # remove the container and locally built ima
 make uninstall                      # clean up project resources and login startup
 ```
 
+An existing container keeps its image, company code and published address. If
+these differ from the current settings, `make start` reports the mismatch and
+leaves the container as it is. Check the setting named in the error. Restore the
+original setting or image to keep the saved login. To apply the new settings,
+run `make destroy` and then `make start` with the same runtime and any other Make
+variable overrides. Recreating the container clears its saved login state.
+
+In Docker mode, `make stop` also disables Docker's restart policy. The
+container stays stopped after a Docker daemon restart. `make start` enables
+`--restart=always` again after successfully starting the container.
+If a container from an older checkout already uses the same name, choose
+another `CONTAINER_NAME` or rename the old container before starting this one.
+
 HTTP and SOCKS5 share `127.0.0.1:8888`. Select either protocol in each client.
 `PROXY_PORT` changes the shared host port. `PROXY_BIND=0.0.0.0` exposes the
 listener on all interfaces. The 3proxy `auto` listener also recognizes raw TLS
 and routes it by SNI.
-Other Make variables include `IMAGE`, `CONTAINER_NAME` (Docker only, default
-`corplink`) and `DEVICE_HOSTNAME` (default `ubuntu`). Keep `DEVICE_HOSTNAME`
-unchanged when you recreate the container because the Feilian service derives
-its device ID from it.
+Other Make variables include `IMAGE`, `CONTAINER_NAME` (default
+`corplink-headless`) and `DEVICE_HOSTNAME` (default `ubuntu`). Docker uses
+`CONTAINER_NAME` as the container name. Apple container uses
+`DEVICE_HOSTNAME.CONTAINER_NAME`, such as `ubuntu.corplink-headless`. Keep
+`DEVICE_HOSTNAME` stable because the Feilian service uses it to derive its
+device ID.
 
 ## Usage on Docker (Linux host)
 
@@ -56,7 +71,7 @@ its device ID from it.
 ```bash
 make build RUNTIME=docker
 docker run -d \
-  --name=corplink \
+  --name=corplink-headless \
   --hostname=ubuntu \
   --restart=always \
   --device=/dev/net/tun \
@@ -71,7 +86,7 @@ docker run -d \
 
 ```bash
 # Scan QR code using Feilian App
-docker exec -it corplink less -rf +F /var/log/corplink-headless/stdout.log
+docker exec -it corplink-headless less -rf +F /var/log/corplink-headless/stdout.log
 # Quit less if it prints "login success, company code: xxx"
 ```
 
@@ -84,8 +99,9 @@ docker exec -it corplink less -rf +F /var/log/corplink-headless/stdout.log
 and other client/proxy identity headers. Authentication, cookies and normal
 application headers are retained. HTTPS CONNECT traffic remains encrypted.
 
-Run `make test` to verify header filtering with a local HTTP echo server.
-The proxy test requires Python 3 and Docker on Linux.
+Run `make test` with Docker available to check the shared proxy port, header
+filtering and local lifecycle scripts. Run `mise exec go@1.27.4 -- go test ./...`
+to check VPN connection polling and error handling.
 
 ## Usage on macOS (Apple container)
 
@@ -96,7 +112,7 @@ Apple silicon Mac and macOS 26 or later.
 container system start
 make build RUNTIME=container
 container run -d \
-  --name=ubuntu \
+  --name=ubuntu.corplink-headless \
   --cap-add=NET_ADMIN \
   --cap-add=NET_RAW \
   -p 127.0.0.1:8888:8888 \
@@ -104,14 +120,12 @@ container run -d \
   corplink-headless:local
 
 # Scan the QR code
-container exec -it ubuntu less -rf +F /var/log/corplink-headless/stdout.log
+container exec -it ubuntu.corplink-headless less -rf +F /var/log/corplink-headless/stdout.log
 ```
 
-Or set `COMPANY_CODE` in `config.env` and run `make start`. Apple container has no
-`--hostname`; the container name becomes the hostname, which the Feilian service
-uses for its device ID. Keep the name the same (`ubuntu`, matching the Docker
-example) whenever you recreate the container; `make` names it after
-`DEVICE_HOSTNAME`.
+Or set `COMPANY_CODE` in `config.env` and run `make start`. Apple container uses
+the part of the container ID before the first dot as the guest hostname. In
+this example, the guest hostname is `ubuntu`, matching the Docker example.
 
 The direct command above publishes both protocols on `127.0.0.1:8888`.
 See [Apple container runtime](docs/apple-container.md) for daily operations and
