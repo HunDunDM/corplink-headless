@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 
+force=${1:-0}
+
 if [ "$(uname -s)" != Darwin ] || [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" != 1 ]; then
     echo 'Apple container requires a Mac with Apple silicon.' >&2
     exit 1
@@ -13,7 +15,15 @@ if [ "${macos_version%%.*}" -lt 26 ]; then
 fi
 
 if command -v container >/dev/null 2>&1; then
-    echo 'Apple container is already installed.'
+    if sh ./scripts/apple-launch-agent.sh runtime-registered; then
+        sh ./scripts/apple-launch-agent.sh runtime-enable
+        echo 'Apple container is already installed and configured to start at login.'
+    elif [ "$force" = 1 ]; then
+        sh ./scripts/apple-launch-agent.sh runtime-enable
+        echo 'Apple container is configured to start at login.'
+    else
+        echo 'Apple container is already installed. Run make install FORCE=1 to configure login startup.'
+    fi
     exit 0
 fi
 
@@ -36,3 +46,4 @@ if ! container system start --enable-kernel-install; then
     echo 'To finish Apple container setup, run container system start --enable-kernel-install.' >&2
     exit 1
 fi
+sh ./scripts/apple-launch-agent.sh runtime-enable

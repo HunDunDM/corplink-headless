@@ -9,6 +9,7 @@ endif
 
 IMAGE ?= corplink-headless:local
 managed_label := io.github.overvenus.corplink-headless.managed=true
+FORCE ?= 0
 # corplink-service derives part of its device ID from the hostname; keep it
 # stable across recreations so the company server sees the same device.
 DEVICE_HOSTNAME ?= ubuntu
@@ -29,9 +30,6 @@ run_args := --hostname "$(DEVICE_HOSTNAME)" --restart=always --device /dev/net/t
 install_runtime = docker info >/dev/null 2>&1 || { echo 'A Docker CLI and a running Docker engine are required.' >&2; exit 1; }
 ensure_runtime = $(install_runtime)
 build_cmd := docker build
-create_and_start = docker run -d $(container_args)
-system_start :=
-remove := docker rm --force
 else ifeq ($(runtime),container)
 # Apple container has no --hostname: the container name is the hostname.
 CONTAINER_NAME ?= $(DEVICE_HOSTNAME)
@@ -40,20 +38,19 @@ $(error With Apple container the name is the hostname; set DEVICE_HOSTNAME inste
 endif
 # NET_RAW is not a default capability here; startup.sh's iptables NAT rule needs it.
 run_args := --cap-add NET_ADMIN --cap-add NET_RAW
-install_runtime := sh ./scripts/install-container.sh
+install_runtime = sh ./scripts/install-container.sh "$(FORCE)"
 ensure_runtime = if ! command -v container >/dev/null 2>&1; then $(install_runtime) || exit $$?; fi; \
 	container system status >/dev/null 2>&1 || { echo 'Apple container services are unavailable. Run container system start and try again.' >&2; exit 1; }
 build_cmd := container build --arch arm64
-create_and_start = container create $(container_args) && container start "$(CONTAINER_NAME)"
-system_start := container system start
-remove := container delete --force
 else
 $(error RUNTIME must be auto, docker, or container)
 endif
 
-.PHONY: build install test check-config up start stop logs status shell destroy
+.PHONY: build install test check-config start stop logs status shell destroy uninstall
 
 build_image = $(build_cmd) --build-arg GOPROXY="$$build_goproxy" --label "$(managed_label)" -t "$(IMAGE)" .
+local_resources := sh ./scripts/local-resources.sh
+resource_args = "$(runtime)" "$(CONTAINER_NAME)" "$(managed_label)"
 
 build:
 	@$(ensure_runtime)
@@ -72,7 +69,7 @@ test:
 check-config:
 	@if [ ! -f config.env ]; then \
 		cp -n config.env.example config.env || exit 1; \
-		echo 'Created config.env from config.env.example. Set COMPANY_CODE in config.env and run make up again.' >&2; \
+		echo 'Created config.env from config.env.example. Set COMPANY_CODE in config.env and run make start again.' >&2; \
 		exit 1; \
 	fi
 	@if [ "$(origin COMPANY_CODE)" != file ] || [ -z "$$company_code" ] || [ "$$company_code" = example ]; then \
@@ -80,21 +77,16 @@ check-config:
 		exit 1; \
 	fi
 
-# Create and start the container using config.env.
-up: check-config
+# Create a container or start the existing one with its login state.
+start: check-config
 	@$(ensure_runtime)
 	@if ! $(runtime) image inspect "$(IMAGE)" >/dev/null 2>&1; then \
 		$(build_image); \
 	fi
-	$(create_and_start)
-
-# Start a stopped container again; its login state is kept.
-start:
-	$(system_start)
-	$(runtime) start "$(CONTAINER_NAME)"
+	$(local_resources) start $(resource_args) $(container_args)
 
 stop:
-	$(runtime) stop "$(CONTAINER_NAME)"
+	$(local_resources) stop $(resource_args)
 
 # Watch login progress and the QR code.
 logs:
@@ -106,6 +98,8 @@ status:
 shell:
 	$(runtime) exec -it "$(CONTAINER_NAME)" bash
 
-# Remove the container and its login state.
 destroy:
-	$(remove) "$(CONTAINER_NAME)"
+	$(local_resources) destroy $(resource_args)
+
+uninstall:
+	$(local_resources) uninstall $(resource_args)

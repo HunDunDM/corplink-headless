@@ -15,14 +15,16 @@ SOCKS5 on the same port.
 
 ```bash
 make install
-make up
+make start
 ```
 
 With `RUNTIME=auto`, `make` selects Apple container on macOS. `make install`
-installs Apple container and initializes it when the tool is missing. If an
-existing installation is not running, `make up` reports the problem and you
-can start it with `container system start`. `make up` then builds the local
-image if needed and starts the proxy container.
+installs Apple container and registers the AC service for login startup when
+the tool is missing. For an existing installation, use `make install FORCE=1`
+to register that service explicitly. If Apple container is unavailable,
+`make start` reports the problem and you can start it with `container system start`.
+`make start` then builds the local image if needed and starts a new or existing
+proxy container through a separate LaunchAgent.
 
 To run directly with both proxies published, use the following commands.
 
@@ -61,13 +63,17 @@ device ID moved from a Docker setup stays valid.
 | Watch login / QR code | `make logs` |
 | Service status | `make status` |
 | Shell | `make shell` |
-| Stop | `make stop` |
-| Start again (state kept) | `make start` |
-| Remove the container | `make destroy` |
+| Stop and remove the proxy LaunchAgent (state kept) | `make stop` |
+| Create or restart the container (state kept) | `make start` |
+| Remove the container and project-built local images | `make destroy` |
+| Remove all project resources and the project AC startup task | `make uninstall` |
 
-Apple container has no restart policy. After a reboot or logout, run
-`make start`. A stopped container keeps its filesystem, including the
-Feilian login state; `make destroy` removes it.
+The proxy LaunchAgent starts the existing container after login, once the AC
+service is ready, and restarts it if it exits. `make stop` removes that agent
+even if the container has already been deleted. A stopped container keeps its
+filesystem and Feilian login state. `make uninstall` removes this project's
+LaunchAgents and resources in the selected runtime. The Apple container tool
+and login tasks installed by other projects stay on the machine.
 
 ## Not yet verified on Apple container
 
@@ -79,3 +85,4 @@ not been exercised yet:
 - Whether the guest exposes `/sys/class/dmi/id/product_uuid`. If it does, the
   device ID follows that UUID instead of the hostname.
 - Building with `container build`.
+- Starting at login and restarting through `launchd`.

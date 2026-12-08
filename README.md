@@ -10,7 +10,7 @@ Supported runtimes:
 ## Quick start with make
 
 Copy `config.env.example` to `config.env` and set `COMPANY_CODE` to your company
-code. If the file is missing, the first `make up` creates it and prompts you to
+code. If the file is missing, the first `make start` creates it and prompts you to
 edit it before starting a container. Use unquoted `KEY=value` assignments as in
 the example.
 
@@ -18,24 +18,26 @@ Set `RUNTIME` in `config.env` to choose Docker or Apple container. With
 `RUNTIME=auto`, `make` selects Docker on Linux and Apple container on macOS.
 `GOPROXY` controls Go module downloads when building the image.
 
-`make install` installs Apple container if needed and initializes its Linux
-kernel. In Docker mode, it checks that the Docker engine is available. If an
+`make install` installs Apple container if needed, initializes its Linux kernel
+and configures the Apple container service to start at login. For an existing
+installation, use `make install FORCE=1` to register this project's service
+LaunchAgent. In Docker mode, `make install` checks the Docker engine. If an
 existing Apple container installation is stopped, run `container system start`
 before building or bringing up a container.
 
 `make build` uses the selected runtime's default builder and stores
 `corplink-headless:local` in its local image store. Docker builds for the
-engine's default architecture. Apple container builds for ARM64. `make up`
+engine's default architecture. Apple container builds for ARM64. `make start`
 builds the image automatically when it is missing from that store.
 
 ```bash
-make up                             # create and start the container
+make start                          # create or resume the container
 make logs                           # scan the QR code, watch login
 make status                         # supervised services
 make shell                          # shell inside the container
-make stop                           # stop; login state is kept
-make start                          # start the stopped container again
-make destroy                        # remove the container and its login state
+make stop                           # stop and remove the proxy LaunchAgent on macOS
+make destroy                        # remove the container and locally built images
+make uninstall                      # clean up project resources and login startup
 ```
 
 HTTP and SOCKS5 share `127.0.0.1:8888`. Select either protocol in each client.
@@ -105,7 +107,7 @@ container run -d \
 container exec -it ubuntu less -rf +F /var/log/corplink-headless/stdout.log
 ```
 
-Or set `COMPANY_CODE` in `config.env` and run `make up`. Apple container has no
+Or set `COMPANY_CODE` in `config.env` and run `make start`. Apple container has no
 `--hostname`; the container name becomes the hostname, which the Feilian service
 uses for its device ID. Keep the name the same (`ubuntu`, matching the Docker
 example) whenever you recreate the container; `make` names it after
