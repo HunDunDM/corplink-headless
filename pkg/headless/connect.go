@@ -56,14 +56,17 @@ func (s *connectState) Execute(ctx context.Context, cli State) error {
 	if err := s.connectVPN(ctx, cli); err != nil {
 		return fmt.Errorf("failed to connect: %w", err)
 	}
-	for range 10 {
+	const maxStatusChecks = 60
+	for attempt := range maxStatusChecks {
+		if attempt > 0 {
+			time.Sleep(time.Second)
+		}
 		if connected, err := GetVpnStatus(ctx, cli); err != nil {
 			return fmt.Errorf("failed to get VPN status: %w", err)
 		} else if connected {
 			log.Printf("%s VPN connected, company code: %s", time.Now().Format(time.DateTime), cli.GetCompanyCode())
-			break
+			return nil
 		}
-		time.Sleep(time.Second)
 	}
-	return nil
+	return fmt.Errorf("VPN connection timed out after %d status checks", maxStatusChecks)
 }
