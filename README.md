@@ -28,6 +28,41 @@ Configure your client to use **HTTP or SOCKS5 at `127.0.0.1:8888`**. Docker and
 Apple container both publish the shared proxy port on the host's loopback
 interface by default. Only clients on the host can use this published address.
 
+## Route selected destinations through the SOCKS5 proxy
+
+If your proxy client supports JavaScript profile overrides with a
+`main(config)` function, use the following example in rule mode. If you
+already have a `main` function, insert the proxy and rule changes before
+its `return config` statement.
+
+```js
+function main(config) {
+  const proxy = {
+    name: "Corplink",
+    type: "socks5",
+    server: "127.0.0.1",
+    port: 8888,
+  };
+  config.proxies = [...(config.proxies || []), proxy];
+  config.rules = [
+    `DOMAIN-SUFFIX,internal.example.com,${proxy.name}`,
+    `DOMAIN-SUFFIX,dev.example.com,${proxy.name}`,
+    `IP-CIDR,192.0.2.0/24,${proxy.name},no-resolve`,
+    ...(config.rules || []),
+  ];
+  return config;
+}
+```
+
+Set `port` to the host's `PROXY_PORT` from `config.env`. Replace the example
+domains and subnet with destinations that need the VPN. Remove any rules you
+don't need. `DOMAIN-SUFFIX` matches the domain and its subdomains.
+`no-resolve` skips DNS lookups for the subnet rule.
+
+The first matching rule wins. Keep these rules ahead of broader `DIRECT`
+rules and the final `MATCH` rule. Reload the profile, open a matching site
+through the client and check its connection log for the `Corplink` proxy.
+
 ## Daily operations
 
 ```bash
