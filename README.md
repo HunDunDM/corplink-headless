@@ -7,7 +7,7 @@ corplink-headless is a headless client for Corplink VPN.
 With the default `RUNTIME=auto`, the same commands work on both platforms.
 
 - **Linux** uses Docker. Start the Docker engine first.
-- **macOS** uses [Apple container](docs/apple-container.md) on Apple silicon
+- **macOS** uses [Apple container](#apple-container-on-macos) on Apple silicon
   with macOS 26 or later. Run `make install` for first-time setup. If an
   existing installation is stopped, run `container system start`.
 
@@ -40,11 +40,15 @@ make destroy                        # remove the container and locally built ima
 make uninstall                      # clean up project resources and login startup
 ```
 
-In Docker mode, `make stop` also disables Docker's restart policy. The
-container stays stopped after a Docker daemon restart. `make start` enables
-`--restart=always` again after successfully starting the container.
-On macOS with Apple container, `make start` registers a proxy LaunchAgent
-that restarts the container at login. `make stop` removes that agent.
+`make stop` preserves the container's filesystem and Feilian login state.
+With Docker, it also disables the restart policy so the container stays
+stopped after a Docker daemon restart. `make start` restores `--restart=always`
+after successfully starting the container.
+
+With Apple container, `make stop` removes the proxy LaunchAgent even if the
+container has already been deleted. `make uninstall` removes this project's
+LaunchAgents and resources in the selected runtime. It keeps the Apple
+container CLI and login tasks installed by other projects.
 
 ## Configuration
 
@@ -61,10 +65,10 @@ runtime's local image store. Docker uses the engine's default architecture.
 Apple container builds for ARM64. `GOPROXY` controls Go module downloads
 during the build.
 
-Docker uses `CONTAINER_NAME` (default `corplink-headless`) as the container name.
+Docker names the container `CONTAINER_NAME` (default `corplink-headless`).
 Apple container uses `DEVICE_HOSTNAME.CONTAINER_NAME` (default
-`ubuntu.corplink-headless`). Keep `DEVICE_HOSTNAME` stable because the Feilian
-service uses it to derive its device ID.
+`ubuntu.corplink-headless`). Keep `DEVICE_HOSTNAME` (default `ubuntu`) stable
+when recreating a container because Feilian can use it to derive the device ID.
 If a container from an older checkout already uses the same name, choose
 another `CONTAINER_NAME` or rename the old container before starting this one.
 
@@ -74,6 +78,42 @@ leaves the container as it is. Restore the original setting or image to keep
 the saved login. To apply the new settings, run `make destroy` and then
 `make start` with the same runtime and any other Make variable overrides.
 Recreating the container clears its saved login state.
+
+## Apple container on macOS
+
+[Apple container](https://github.com/apple/container) runs each Linux container
+in a lightweight VM using Apple's Virtualization framework. It builds the ARM64
+image locally from the same Dockerfile as Docker. Container networking requires
+macOS 26 or later.
+
+### Setup and login startup
+
+On a new installation, `make install` installs the `container` CLI, initializes
+the Linux kernel and registers the Apple container service to start at login.
+If the CLI is already installed, run `make install FORCE=1` to register the
+service for login startup.
+
+`make start` registers a separate proxy LaunchAgent. At login, the agent waits
+for the Apple container service to become ready, then starts the existing
+container. It also restarts the container if it exits.
+
+### Hostname and device ID
+
+Apple container uses the part of the container ID before the first dot as the
+guest hostname. Set `DEVICE_HOSTNAME` to a short name without dots. Feilian
+uses the guest's DMI UUID for its device ID when available. Otherwise, it
+derives part of the ID from the hostname.
+
+If an earlier checkout created a container named `ubuntu`, use that checkout
+to stop it and remove its proxy LaunchAgent before switching. The new ID
+selects a separate container with its own login state.
+
+### Networking
+
+`make start` grants `NET_ADMIN` so Feilian can create its TUN interface and
+routes. The `iptables` NAT rule in `startup.sh` also requires `NET_RAW`.
+Feilian uses `127.0.0.1:31080` and `127.0.0.1:31443` for browser quick login
+inside the container. These ports stay inside the VM.
 
 ## HTTP request privacy
 
