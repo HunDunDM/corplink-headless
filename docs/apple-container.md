@@ -9,44 +9,39 @@ needs it), and the `container` CLI.
 
 ## Start
 
-Copy `config.env.example` to `config.env` and set `COMPANY_CODE` before
-starting the container. `PROXY_PORT` defaults to `8888` and serves both HTTP and
-SOCKS5 on the same port.
+Copy `config.env.example` to `config.env` and set `COMPANY_CODE`. With the
+default `RUNTIME=auto`, `make` selects Apple container on macOS.
 
 ```bash
 make install
 make start
+make logs
 ```
 
-With `RUNTIME=auto`, `make` selects Apple container on macOS. `make install`
-installs Apple container and registers the AC service for login startup when
-the tool is missing. For an existing installation, use `make install FORCE=1`
-to register that service explicitly. If Apple container is unavailable,
-`make start` reports the problem and you can start it with `container system start`.
-`make start` then builds the local image if needed and starts a new or existing
-proxy container through a separate LaunchAgent.
+Scan the QR code in the logs with the Feilian app. Once you see `login success`,
+configure your client to use HTTP or SOCKS5 at `127.0.0.1:8888`. By default,
+`make start` publishes this shared port only on the Mac's loopback interface.
+Set `PROXY_PORT` in `config.env` to change the port and leave `PROXY_BIND` at
+`127.0.0.1` for local access.
 
-To run directly with both proxies published, use the following commands.
+## Runtime setup
 
-```bash
-container system start
-make build RUNTIME=container
-container run -d --name ubuntu.corplink-headless \
-  --cap-add NET_ADMIN --cap-add NET_RAW \
-  -p 127.0.0.1:8888:8888 \
-  -e COMPANY_CODE=your_company \
-  corplink-headless:local
-```
+`make install` installs Apple container if needed, initializes its Linux kernel
+and registers the AC service for login startup. For an existing installation,
+use `make install FORCE=1` to register that service explicitly. If the service
+is stopped, run `container system start` before `make start`.
+
+`make start` builds the local image (default `corplink-headless:local`) if
+needed and starts a new or existing proxy container through a separate
+LaunchAgent.
 
 - `NET_ADMIN` lets the Feilian service create its TUN interface and routes.
   `NET_RAW` is needed in addition for the `iptables` NAT rule in `startup.sh`.
-- The proxy port is published on `127.0.0.1` only. The Feilian service also listens on
-  `127.0.0.1:31080`/`31443` inside the container for browser quick login; these
-  are not published.
+- Feilian uses `127.0.0.1:31080` and `127.0.0.1:31443` inside the container
+  for browser quick login. These ports stay inside the container.
 - Set `DEVICE_HOSTNAME` for the guest hostname (default `ubuntu`) and
   `CONTAINER_NAME` for the suffix of the container ID (default
-  `corplink-headless`). `IMAGE` defaults to `corplink-headless:local` and
-  `PROXY_BIND` defaults to `127.0.0.1`.
+  `corplink-headless`).
 
 ## Container name and device ID
 
