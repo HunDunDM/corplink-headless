@@ -11,7 +11,6 @@ IMAGE ?= corplink-headless:local
 CONTAINER_NAME ?= corplink-headless
 resource_label_prefix := io.github.overvenus.corplink-headless
 managed_label := $(resource_label_prefix).managed=true
-FORCE ?= 0
 # corplink-service derives part of its device ID from the hostname; keep it
 # stable across recreations so the company server sees the same device.
 DEVICE_HOSTNAME ?= ubuntu
@@ -29,8 +28,7 @@ container_args = --name "$(container_name)" $(run_args) $(publish) \
 ifeq ($(runtime),docker)
 container_name := $(CONTAINER_NAME)
 run_args := --hostname "$(DEVICE_HOSTNAME)" --restart=always --device /dev/net/tun --cap-add NET_ADMIN --shm-size 512m
-install_runtime = docker info >/dev/null 2>&1 || { echo 'A Docker CLI and a running Docker engine are required.' >&2; exit 1; }
-ensure_runtime = $(install_runtime)
+ensure_runtime = docker info >/dev/null 2>&1 || { echo 'A Docker CLI and a running Docker engine are required.' >&2; exit 1; }
 build_cmd := docker build
 else ifeq ($(runtime),container)
 # Apple container derives the guest hostname from the first label of its ID.
@@ -40,15 +38,14 @@ endif
 container_name := $(DEVICE_HOSTNAME).$(CONTAINER_NAME)
 # NET_RAW is not a default capability here; startup.sh's iptables NAT rule needs it.
 run_args := --cap-add NET_ADMIN --cap-add NET_RAW
-install_runtime = sh ./scripts/install-container.sh "$(FORCE)"
-ensure_runtime = if ! command -v container >/dev/null 2>&1; then $(install_runtime) || exit $$?; fi; \
-	container system status >/dev/null 2>&1 || { echo 'Apple container services are unavailable. Run container system start and try again.' >&2; exit 1; }
+ensure_runtime = command -v container >/dev/null 2>&1 || { echo 'Apple container is required. See Apple container on macOS in README.md for Homebrew setup.' >&2; exit 1; }; \
+	container system status >/dev/null 2>&1 || { echo 'Apple container services are unavailable. Run brew services restart container and try again.' >&2; exit 1; }
 build_cmd := container build --arch arm64
 else
 $(error RUNTIME must be auto, docker, or container)
 endif
 
-.PHONY: build install test check-config start stop logs status shell destroy uninstall
+.PHONY: install build test check-config start stop logs status shell destroy uninstall
 
 build_image = $(build_cmd) --build-arg GOPROXY="$$build_goproxy" --label "$(managed_label)" \
 	--label "$(resource_label_prefix).image-ref=$(IMAGE)" -t "$(IMAGE)" .
@@ -60,7 +57,7 @@ build:
 	$(build_image)
 
 install:
-	@$(install_runtime)
+	@sh ./scripts/install-runtime.sh "$(runtime)"
 
 test:
 	@set -e; \

@@ -97,6 +97,14 @@ case "$runtime" in
     *) exit 2 ;;
 esac
 
+legacy_cleanup_status=0
+if [ "$action" = uninstall ] && [ "$(uname -s)" = Darwin ]; then
+    if ! sh ./scripts/apple-launch-agent.sh runtime-remove; then
+        echo 'Could not remove the legacy Apple container login task.' >&2
+        legacy_cleanup_status=1
+    fi
+fi
+
 case "$action:$runtime" in
     start:docker)
         all="$(docker_containers)"
@@ -140,14 +148,13 @@ cleanup_apple_containers() {
             old_name=${plist##*/io.github.overvenus.corplink-headless.proxy.}
             sh ./scripts/apple-launch-agent.sh proxy-remove "${old_name%.plist}" "$managed_label"
         done
-        sh ./scripts/apple-launch-agent.sh runtime-remove "$name" "$managed_label"
     fi
     if ! command -v container >/dev/null 2>&1; then
-        echo 'Apple container CLI is unavailable. LaunchAgent cleanup is complete.'
-        exit 0
+        echo 'Apple container CLI is unavailable. Skipping container and image cleanup.'
+        exit "$legacy_cleanup_status"
     fi
     if ! container system status >/dev/null 2>&1; then
-        echo 'Apple container services are unavailable. Run container system start to finish resource cleanup.' >&2
+        echo 'Apple container services are unavailable. Run brew services restart container to finish resource cleanup.' >&2
         exit 1
     fi
     all="$(apple_containers)"
@@ -262,10 +269,7 @@ esac
 
 case "$runtime" in
     docker) cleanup_docker_images ;;
-    container)
-        cleanup_apple_images
-        if [ "$action" = uninstall ]; then
-            echo 'Apple container can be uninstalled manually with /usr/local/bin/uninstall-container.sh -k for the official package.'
-        fi
-        ;;
+    container) cleanup_apple_images ;;
 esac
+
+exit "$legacy_cleanup_status"
