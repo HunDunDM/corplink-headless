@@ -38,6 +38,49 @@ docker_desktop_startup_hint() {
     echo 'In Docker Desktop > Settings > General, enable "Start Docker Desktop when you sign in to your computer".'
 }
 
+apple_container_service_status() {
+    service_info="$(brew services info container --json)" || return 1
+    registered="$(printf '%s\n' "$service_info" | /usr/bin/plutil -extract 0.registered raw -expect bool -o - -)" || return 1
+    loaded="$(printf '%s\n' "$service_info" | /usr/bin/plutil -extract 0.loaded raw -expect bool -o - -)" || return 1
+    service_file="$(printf '%s\n' "$service_info" | /usr/bin/plutil -extract 0.file raw -expect string -o - -)" || return 1
+
+    case "$service_file" in
+        /Library/LaunchDaemons/*)
+            echo 'Homebrew has a system-wide container service. Disable it before registering a per-user login service.' >&2
+            return 1
+            ;;
+    esac
+
+    case "$registered:$loaded" in
+        true:true)
+            if engine_status="$(container system status --format json 2>/dev/null)"; then
+                printf '%s\n' "$engine_status"
+                return 0
+            fi
+            starting="$(printf '%s\n' "$service_info" | /usr/bin/plutil -extract 0.running raw -expect bool -o - -)" || return 1
+            if [ "$starting" = false ]; then
+                brew services restart container >&2 || return 1
+            fi
+            ;;
+        false:true)
+            # Convert a transient `brew services run` job to a login service.
+            brew services stop container >&2 || return 1
+            brew services start container >&2 || return 1
+            ;;
+        *) brew services start container >&2 || return 1 ;;
+    esac
+
+    for attempt in 1 2 3 4 5; do
+        if engine_status="$(container system status --format json 2>/dev/null)"; then
+            printf '%s\n' "$engine_status"
+            return 0
+        fi
+        [ "$attempt" = 5 ] || sleep 1
+    done
+    echo 'Apple container did not become ready. Check brew services info container and the Homebrew service log.' >&2
+    return 1
+}
+
 case "$1:$(uname -s)" in
     docker:Darwin)
         if command -v docker >/dev/null 2>&1; then
@@ -82,9 +125,7 @@ case "$1:$(uname -s)" in
         fi
         ;;
     container:Darwin)
-        if command -v container >/dev/null 2>&1; then
-            echo 'Apple container is already installed.'
-        else
+        if ! command -v container >/dev/null 2>&1; then
             require_brew
             if ! brew list --formula container >/dev/null 2>&1; then
                 brew install --formula container
@@ -93,8 +134,31 @@ case "$1:$(uname -s)" in
                 echo 'The container CLI is missing from PATH. Add the Homebrew bin directory to your PATH and run make install again.' >&2
                 exit 1
             fi
+        elif ! command -v brew >/dev/null 2>&1 || ! brew list --formula container >/dev/null 2>&1; then
+            echo 'Found an existing Apple container installation. See README.md for switching to Homebrew and enabling login startup.'
+            exit 0
+        else
+            echo 'Apple container is already installed through Homebrew.'
         fi
-        echo 'See Apple container on macOS in README.md for login startup and first-time Linux kernel setup.'
+
+        brew_container="$(brew --prefix container)/bin/container"
+        if ! [ "$(command -v container)" -ef "$brew_container" ]; then
+            echo 'The container on PATH differs from the Homebrew CLI. Update PATH or finish the .pkg migration before enabling login startup.' >&2
+            exit 1
+        fi
+
+        engine_status="$(apple_container_service_status)"
+        # Older releases report appRoot at the top level.
+        app_root="$(printf '%s\n' "$engine_status" | /usr/bin/plutil -extract paths.appRoot raw -expect string -o - - 2>/dev/null)" ||
+            app_root="$(printf '%s\n' "$engine_status" | /usr/bin/plutil -extract appRoot raw -expect string -o - -)"
+        case "$app_root" in
+            /*) ;;
+            *) echo 'Apple container did not report an absolute data directory.' >&2; exit 1 ;;
+        esac
+        # Apple stores the default ARM64 kernel as a link in the engine data directory.
+        if [ ! -f "$app_root/kernels/default.kernel-arm64" ]; then
+            container system kernel set --recommended --force
+        fi
         ;;
     container:*)
         echo 'Apple container requires Apple silicon and macOS 26 or later.' >&2

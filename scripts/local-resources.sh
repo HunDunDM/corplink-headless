@@ -97,14 +97,6 @@ case "$runtime" in
     *) exit 2 ;;
 esac
 
-legacy_cleanup_status=0
-if [ "$action" = uninstall ] && [ "$(uname -s)" = Darwin ]; then
-    if ! sh ./scripts/apple-launch-agent.sh runtime-remove; then
-        echo 'Could not remove the legacy Apple container login task.' >&2
-        legacy_cleanup_status=1
-    fi
-fi
-
 case "$action:$runtime" in
     start:docker)
         all="$(docker_containers)"
@@ -139,19 +131,25 @@ case "$action:$runtime" in
     *) exit 2 ;;
 esac
 
+cleanup_apple_login_tasks() {
+    status=0
+    sh ./scripts/apple-launch-agent.sh proxy-remove "$name" || status=1
+    # The saved names can differ from the current container name.
+    for plist in "$HOME/Library/LaunchAgents/io.github.overvenus.corplink-headless.proxy."*.plist; do
+        [ -f "$plist" ] || continue
+        old_name=${plist##*/io.github.overvenus.corplink-headless.proxy.}
+        sh ./scripts/apple-launch-agent.sh proxy-remove "${old_name%.plist}" || status=1
+    done
+    return "$status"
+}
+
 cleanup_apple_containers() {
-    sh ./scripts/apple-launch-agent.sh proxy-remove "$name" "$managed_label"
-    if [ "$action" = uninstall ]; then
-        # The current name may differ from earlier project instances.
-        for plist in "$HOME/Library/LaunchAgents/io.github.overvenus.corplink-headless.proxy."*.plist; do
-            [ -f "$plist" ] || continue
-            old_name=${plist##*/io.github.overvenus.corplink-headless.proxy.}
-            sh ./scripts/apple-launch-agent.sh proxy-remove "${old_name%.plist}" "$managed_label"
-        done
+    if [ "$action" != uninstall ]; then
+        sh ./scripts/apple-launch-agent.sh proxy-remove "$name"
     fi
     if ! command -v container >/dev/null 2>&1; then
-        echo 'Apple container CLI is unavailable. Skipping container and image cleanup.'
-        exit "$legacy_cleanup_status"
+        echo 'Apple container CLI is unavailable. Skipping resource cleanup and engine uninstall.'
+        exit "$login_cleanup_status"
     fi
     if ! container system status >/dev/null 2>&1; then
         echo 'Apple container services are unavailable. Run brew services restart container to finish resource cleanup.' >&2
@@ -198,10 +196,10 @@ EOF
 cleanup_docker_images() {
     removal_failed=0
     images="$(docker image ls --all --no-trunc --filter "label=$managed_label" \
-        --format '{{if eq .Tag "<none>"}}{{.ID}}{{else}}{{.Repository}}:{{.Tag}}{{end}}')"
+        --format '{{if eq .Tag "<none>"}}{{.ID}}{{else}}{{.Repository}}:{{.Tag}}{{end}}')" || return 1
     while IFS= read -r image; do
         [ -n "$image" ] || continue
-        details="$(docker image inspect --format "{{.Id}}|{{index .Config.Labels \"$managed_key\"}}|{{index .Config.Labels \"$image_ref_key\"}}" "$image")"
+        details="$(docker image inspect --format "{{.Id}}|{{index .Config.Labels \"$managed_key\"}}|{{index .Config.Labels \"$image_ref_key\"}}" "$image")" || return 1
         image_id=${details%%|*}
         labels=${details#*|}
         [ "${labels%%|*}" = true ] || continue
@@ -210,7 +208,7 @@ cleanup_docker_images() {
         if [ "$image" != "$image_id" ] && [ "$(normalized_image_ref "$image")" != "$(normalized_image_ref "${build_ref:-$configured_image}")" ]; then
             continue
         fi
-        dependent="$(docker container ls --all --quiet --filter "ancestor=$image_id")"
+        dependent="$(docker container ls --all --quiet --filter "ancestor=$image_id")" || return 1
         if [ -n "$dependent" ]; then
             echo "Image $image is in use by another container." >&2
             removal_failed=1
@@ -225,8 +223,8 @@ EOF
 
 cleanup_apple_images() {
     removal_failed=0
-    images="$(container image list --format json)"
-    remaining="$(apple_containers)"
+    images="$(container image list --format json)" || return 1
+    remaining="$(apple_containers)" || return 1
     referenced_digests="$(while IFS= read -r id; do
         [ -n "$id" ] || continue
         details="$(container inspect "$id")" || exit 1
@@ -234,17 +232,17 @@ cleanup_apple_images() {
     done <<EOF
 $remaining
 EOF
-    )"
+    )" || return 1
     index=0
     while image="$(apple_value "$images" "$index.configuration.name" 2>/dev/null)"; do
         variant=0
         while variant_digest="$(apple_value "$images" "$index.variants.$variant.digest" 2>/dev/null)"; do
             if apple_managed "$images" "$index.variants.$variant.config.config.Labels"; then
-                build_ref="$(apple_label "$images" "$index.variants.$variant.config.config.Labels" "$image_ref_key")"
+                build_ref="$(apple_label "$images" "$index.variants.$variant.config.config.Labels" "$image_ref_key")" || return 1
                 if [ "$(normalized_image_ref "$image")" != "$(normalized_image_ref "${build_ref:-$configured_image}")" ]; then
                     break
                 fi
-                image_digest="$(apple_value "$images" "$index.configuration.descriptor.digest")"
+                image_digest="$(apple_value "$images" "$index.configuration.descriptor.digest")" || return 1
                 if printf '%s\n' "$referenced_digests" | grep -Fxq -e "$image_digest" -e "$variant_digest"; then
                     echo "Image $image is in use by another container." >&2
                     removal_failed=1
@@ -260,6 +258,14 @@ EOF
     return "$removal_failed"
 }
 
+login_cleanup_status=0
+if [ "$action:$runtime" = uninstall:container ]; then
+    if ! cleanup_apple_login_tasks; then
+        echo 'Could not remove all Apple container login tasks for this project.' >&2
+        login_cleanup_status=1
+    fi
+fi
+
 case "$runtime" in
     docker) cleanup_docker_containers ;;
     container) cleanup_apple_containers ;;
@@ -267,9 +273,13 @@ esac
 
 [ "$action" != stop ] || exit 0
 
+cleanup_status=$login_cleanup_status
 case "$runtime" in
-    docker) cleanup_docker_images ;;
-    container) cleanup_apple_images ;;
+    docker) cleanup_docker_images || cleanup_status=1 ;;
+    container) cleanup_apple_images || cleanup_status=1 ;;
 esac
 
-exit "$legacy_cleanup_status"
+if [ "$action" = uninstall ] && [ "$(uname -s)" = Darwin ]; then
+    sh ./scripts/uninstall-runtime.sh "$runtime" "$cleanup_status" || exit 1
+fi
+exit "$cleanup_status"

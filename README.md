@@ -74,7 +74,7 @@ make status                         # supervised services
 make shell                          # shell inside the container
 make stop                           # stop the container and keep the saved login
 make destroy                        # remove the container and locally built images
-make uninstall                      # clean up project resources and login startup
+make uninstall                      # clean up project resources and uninstall an empty Homebrew engine
 ```
 
 `make stop` preserves the container's filesystem and Feilian login state.
@@ -84,10 +84,17 @@ after successfully starting the container.
 
 With Apple container, `make stop` removes the proxy LaunchAgent even if the
 container has already been deleted. `make uninstall` removes this project's
-resources and proxy login tasks in the selected runtime. On macOS it also
-removes the legacy Apple container login task created by earlier versions of
-this project, including when Docker mode is selected. Run `make uninstall`
-while the selected engine is available so it can remove containers and images.
+containers and images in the selected runtime, plus the project's proxy
+LaunchAgents in Apple container mode. On macOS it then checks the engine for
+remaining containers and images. If any remain, it reports why the engine and
+its startup settings were kept. Run `make uninstall` while the selected engine
+is available so that it can verify the inventory.
+
+With an empty engine, Apple container mode removes the legacy engine LaunchAgent,
+stops the Homebrew service, and uninstalls the `container` formula. Docker mode
+disables Docker Desktop login startup and removes its cask when the selected
+engine is the local Homebrew-installed Docker Desktop. The cask uninstall
+preserves Docker Desktop's local data files and shared Docker CLI configuration.
 
 ## Configuration
 
@@ -151,19 +158,15 @@ macOS 26 or later.
 ### Setup and login startup
 
 `make install` checks for an existing `container` CLI and uses Homebrew if it
-needs to install one. For the Homebrew installation, register the service to
-start when you log in to macOS.
+needs to install one. For Homebrew installations, it ensures the engine is
+registered for macOS login startup and reuses a healthy, registered service.
+Once the engine is ready, it installs the recommended Linux kernel if the
+default kernel is missing. For an existing `.pkg` installation, follow the
+[migration steps](#switching-from-the-previous-pkg-setup) to enable Homebrew
+service management.
 
 ```bash
 make install RUNTIME=container
-brew services start container
-```
-
-Once `container system status` reports that the service is running, install
-the Linux kernel for a fresh installation.
-
-```bash
-container system kernel set --recommended
 ```
 
 `make start` registers a separate proxy LaunchAgent. At login, the agent waits
@@ -197,7 +200,8 @@ container system stop
 /usr/local/bin/uninstall-container.sh -k
 ```
 
-Install `container` and start the service with Homebrew as described above.
+Run `make install RUNTIME=container` to install `container` with Homebrew and
+register its login startup.
 The existing kernel stays with your user data. Run `make start` to resume
 the proxy and register its LaunchAgent with the Homebrew CLI path.
 
