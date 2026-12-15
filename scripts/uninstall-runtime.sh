@@ -71,10 +71,12 @@ case "$1" in
         if ! engine_is_empty 'Apple container' "$containers" "$images"; then exit 0; fi
 
         if engine_status="$(container system status --format json 2>/dev/null)"; then
+            status_format=json
             install_root="$(printf '%s\n' "$engine_status" | /usr/bin/plutil -extract paths.installRoot raw -expect string -o - - 2>/dev/null)" ||
                 install_root="$(printf '%s\n' "$engine_status" | /usr/bin/plutil -extract installRoot raw -expect string -o - -)"
         else
             # Older .pkg releases print the engine installation root in plain text.
+            status_format=text
             engine_status="$(container system status)"
             install_root="$(printf '%s\n' "$engine_status" | sed -n 's/^application install root: //p')"
         fi
@@ -103,6 +105,20 @@ case "$1" in
         if [ -z "$installation" ]; then
             echo 'Kept Apple container installed because the running engine could not be matched to Homebrew or the official .pkg.' >&2
             exit 1
+        fi
+        if [ "$installation" = pkg ]; then
+            if [ "$status_format" = json ]; then
+                app_root="$(printf '%s\n' "$engine_status" | /usr/bin/plutil -extract paths.appRoot raw -expect string -o - - 2>/dev/null)" ||
+                    app_root="$(printf '%s\n' "$engine_status" | /usr/bin/plutil -extract appRoot raw -expect string -o - -)"
+            else
+                app_root="$(printf '%s\n' "$engine_status" | sed -n 's/^application data root: //p')"
+            fi
+            # The vendor uninstaller always deletes this path, regardless of the daemon's app root.
+            pkg_data_root="$HOME/Library/Application Support/com.apple.container"
+            if [ -L "$pkg_data_root" ] || ! [ "$app_root" -ef "$pkg_data_root" ]; then
+                echo 'Kept Apple container installed because the .pkg uninstaller can only delete data in the default application directory.' >&2
+                exit 1
+            fi
         fi
         # The regular container listing omits resources managed by these plugins.
         if [ -d "$install_root/libexec/container/plugins/machine-apiserver" ]; then
@@ -138,8 +154,9 @@ case "$1" in
         case "$installation" in
             brew) brew uninstall --formula container ;;
             pkg)
-                "$pkg_uninstaller" -k
-                if pkgutil --pkg-info "$pkg_receipt" >/dev/null 2>&1 || [ -x "$pkg_root/bin/container" ]; then
+                "$pkg_uninstaller" -d
+                if pkgutil --pkg-info "$pkg_receipt" >/dev/null 2>&1 || [ -x "$pkg_root/bin/container" ] ||
+                    [ -e "$pkg_data_root" ] || [ -L "$pkg_data_root" ]; then
                     echo 'Apple container .pkg uninstall is incomplete. Check the uninstaller output and administrator permissions.' >&2
                     exit 1
                 fi

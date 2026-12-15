@@ -93,10 +93,12 @@ is available so that it can verify the inventory.
 With an empty engine, Apple container mode removes the legacy engine LaunchAgent,
 stops the engine, and uninstalls the running installation. For Homebrew, it
 also unregisters the login service. For the official `.pkg`, it runs Apple's
-uninstaller with `-k` to retain user data. Docker mode disables Docker Desktop
-login startup and removes its cask when the selected engine is the local
-Homebrew-installed Docker Desktop. The cask uninstall preserves Docker
-Desktop's local data files and shared Docker CLI configuration.
+uninstaller with `-d` to delete the default Apple container data directory and
+user settings. An engine using a custom data directory requires manual cleanup.
+Docker mode disables Docker Desktop login startup and removes its cask when the
+selected engine is the local Homebrew-installed Docker Desktop. The cask
+uninstall preserves Docker Desktop's local data files and shared Docker CLI
+configuration.
 
 ## Configuration
 

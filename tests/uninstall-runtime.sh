@@ -48,6 +48,7 @@ case "$*" in
     'system status --format json') exit 64 ;;
     'system status')
         [ ! -f "$HOME/pkg/stopped" ] || exit 1
+        printf 'application data root: %s\n' "${pkg_app_root:-$HOME/Library/Application Support/com.apple.container}"
         printf 'application install root: %s/pkg\n' "$HOME"
         ;;
     'system stop') touch "$HOME/pkg/stopped" ;;
@@ -92,6 +93,9 @@ echo 'Runtime uninstall preserves engines with remaining resources or unverified
 
 # Keep the vendor-uninstall fixture away from any real package or system path.
 mkdir -p "$test_dir/pkg/bin"
+pkg_data_dir="$test_dir/Library/Application Support/com.apple.container"
+mkdir -p "$pkg_data_dir"
+touch "$pkg_data_dir/user-data"
 sed 's|^        pkg_root=/usr/local$|        pkg_root="$HOME/pkg"|' \
     "$repo_root/scripts/uninstall-runtime.sh" > "$test_dir/scripts/uninstall-runtime.sh"
 cat > "$test_dir/pkgutil" <<'SH'
@@ -101,9 +105,12 @@ SH
 cat > "$test_dir/pkg/bin/uninstall-container.sh" <<'SH'
 #!/bin/sh
 set -eu
-[ "$*" = -k ] && [ -f "$HOME/pkg/stopped" ] || exit 90
+[ "$*" = -d ] && [ -f "$HOME/pkg/stopped" ] || exit 90
 if [ "${pkg_uninstall_incomplete:-0}" = 0 ]; then
     rm "$HOME/pkg/receipt" "$HOME/pkg/bin/container"
+    pkg_data_dir="$HOME/Library/Application Support/com.apple.container"
+    rm "$pkg_data_dir/user-data"
+    rmdir "$pkg_data_dir"
 fi
 SH
 cp "$test_dir/container" "$test_dir/pkg/bin/container"
@@ -115,6 +122,12 @@ uninstall_pkg() (
     allow_pkg_removal=1 HOME="$test_dir" PATH="$test_dir:$PATH" sh ./scripts/uninstall-runtime.sh container 0
 )
 
+mkdir "$test_dir/custom-data"
+if pkg_app_root="$test_dir/custom-data" uninstall_pkg > "$test_dir/result" 2>&1; then exit 1; fi
+grep -Fq 'only delete data in the default application directory' "$test_dir/result"
+test ! -f "$test_dir/pkg/stopped"
+test -f "$pkg_data_dir/user-data"
+
 if pkg_uninstall_incomplete=1 uninstall_pkg > "$test_dir/result" 2>&1; then exit 1; fi
 grep -Fq '.pkg uninstall is incomplete' "$test_dir/result"
 test -f "$test_dir/pkg/receipt"
@@ -122,4 +135,5 @@ rm "$test_dir/pkg/stopped"
 uninstall_pkg
 test ! -f "$test_dir/pkg/receipt"
 test ! -x "$test_dir/pkg/bin/container"
-echo 'Runtime uninstall uses the official .pkg uninstaller and verifies package removal.'
+test ! -e "$pkg_data_dir"
+echo 'Runtime uninstall uses the official .pkg uninstaller and verifies package and user data removal.'
