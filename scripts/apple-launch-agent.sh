@@ -23,23 +23,29 @@ esac
 plist="$agents_dir/$label.plist"
 job="$domain/$label"
 
-case "$action" in
-    *-remove)
-        if /bin/launchctl print "$job" >/dev/null 2>&1; then
-            /bin/launchctl bootout "$job"
-        fi
-        rm -f "$plist"
-        exit
-        ;;
+unload_agent() {
+    if /bin/launchctl print "$job" >/dev/null 2>&1; then
+        /bin/launchctl bootout "$job"
+    fi
+}
+
+if [ "$action" != proxy-enable ]; then
+    unload_agent
+    rm -f "$plist"
+    exit
+fi
+
+cli="$(command -v container)"
+case "$cli" in
+    /*) ;;
+    *) echo 'Apple container must be available through an absolute PATH entry.' >&2; exit 1 ;;
 esac
+saved_cli=''
+if [ -f "$plist" ]; then
+    saved_cli="$(/usr/bin/plutil -extract ProgramArguments.4 raw -expect string -o - "$plist" 2>/dev/null)" || saved_cli=''
+fi
 
-if [ ! -f "$plist" ]; then
-    cli="$(command -v container)"
-    case "$cli" in
-        /*) ;;
-        *) echo 'Apple container must be available through an absolute PATH entry.' >&2; exit 1 ;;
-    esac
-
+if [ "$saved_cli" != "$cli" ]; then
     mkdir -p "$agents_dir"
     stage_dir="$(mktemp -d "$agents_dir/.corplink-agent.XXXXXX")"
     trap 'rm -f "$stage_dir/job.plist"; rmdir "$stage_dir"' EXIT
@@ -82,6 +88,7 @@ done'
         arg_index=$((arg_index + 1))
     done
     /usr/bin/plutil -lint "$staged" >/dev/null
+    unload_agent
     mv "$staged" "$plist"
 fi
 

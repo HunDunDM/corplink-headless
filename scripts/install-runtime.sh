@@ -125,24 +125,22 @@ case "$1:$(uname -s)" in
         fi
         ;;
     container:Darwin)
-        if ! command -v container >/dev/null 2>&1; then
-            require_brew
-            if ! brew list --formula container >/dev/null 2>&1; then
-                brew install --formula container
-            fi
-            if ! command -v container >/dev/null 2>&1; then
-                echo 'The container CLI is missing from PATH. Add the Homebrew bin directory to your PATH and run make install again.' >&2
-                exit 1
-            fi
-        elif ! command -v brew >/dev/null 2>&1 || ! brew list --formula container >/dev/null 2>&1; then
+        if command -v brew >/dev/null 2>&1 && brew list --formula container >/dev/null 2>&1; then
+            echo 'Apple container is already installed through Homebrew.'
+        elif command -v container >/dev/null 2>&1 || [ -x /usr/local/bin/container ]; then
             echo 'Found an existing Apple container installation. See README.md for switching to Homebrew and enabling login startup.'
             exit 0
         else
-            echo 'Apple container is already installed through Homebrew.'
+            require_brew
+            brew install --formula container
         fi
 
+        if ! container_cli="$(command -v container)"; then
+            echo 'The container CLI is missing from PATH. Add the Homebrew bin directory to your PATH and run make install again.' >&2
+            exit 1
+        fi
         brew_container="$(brew --prefix container)/bin/container"
-        if ! [ "$(command -v container)" -ef "$brew_container" ]; then
+        if ! [ "$container_cli" -ef "$brew_container" ]; then
             echo 'The container on PATH differs from the Homebrew CLI. Update PATH or finish the .pkg migration before enabling login startup.' >&2
             exit 1
         fi
@@ -159,6 +157,7 @@ case "$1:$(uname -s)" in
         if [ ! -f "$app_root/kernels/default.kernel-arm64" ]; then
             container system kernel set --recommended --force
         fi
+        sh ./scripts/apple-launch-agent.sh runtime-remove
         ;;
     container:*)
         echo 'Apple container requires Apple silicon and macOS 26 or later.' >&2
