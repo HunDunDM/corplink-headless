@@ -53,34 +53,34 @@ local_resources := sh ./scripts/local-resources.sh
 resource_args = "$(runtime)" "$(container_name)" "$(managed_label)" "$(IMAGE)"
 
 build:
-	@$(ensure_runtime)
+	$(ensure_runtime)
 	$(build_image)
 
 install:
-	@sh ./scripts/install-runtime.sh "$(runtime)"
+	sh ./scripts/install-runtime.sh "$(runtime)"
 
 test:
-	@set -e; \
+	set -e; \
 	for test_script in $(wildcard tests/*.sh); do \
 		printf 'Running %s\n' "$$test_script"; \
 		bash "$$test_script"; \
 	done
 
 check-config:
-	@if [ ! -f config.env ]; then \
+	if [ ! -f config.env ]; then \
 		cp -n config.env.example config.env || exit 1; \
 		echo 'Created config.env from config.env.example. Set COMPANY_CODE in config.env and run make start again.' >&2; \
 		exit 1; \
 	fi
-	@if [ "$(origin COMPANY_CODE)" != file ] || [ -z "$$company_code" ] || [ "$$company_code" = example ]; then \
+	if [ "$(origin COMPANY_CODE)" != file ] || [ -z "$$company_code" ] || [ "$$company_code" = example ]; then \
 		echo 'Set COMPANY_CODE in config.env to your company code.' >&2; \
 		exit 1; \
 	fi
 
 # Create a container or start the existing one with its login state.
 start: check-config
-	@$(ensure_runtime)
-	@if ! $(runtime) image inspect "$(IMAGE)" >/dev/null 2>&1; then \
+	$(ensure_runtime)
+	if ! $(runtime) image inspect "$(IMAGE)" >/dev/null 2>&1; then \
 		$(build_image); \
 	fi
 	$(local_resources) start $(resource_args) $(container_args)

@@ -8,10 +8,11 @@ mkdir "$test_dir/scripts"
 
 cat > "$test_dir/brew" <<'SH'
 #!/bin/sh
-[ "$*" = 'list --cask docker-desktop' ] || {
-    echo "Unexpected Homebrew mutation: $*" >&2
-    exit 90
-}
+case "$*" in
+    'list --cask docker-desktop') exit 0 ;;
+    'list --formula container') exit 1 ;;
+    *) echo "Unexpected Homebrew mutation: $*" >&2; exit 90 ;;
+esac
 SH
 
 cat > "$test_dir/docker" <<'SH'
@@ -44,12 +45,19 @@ cat > "$test_dir/container" <<'SH'
 case "$*" in
     'list --all --quiet') printf '%s' "${remaining_container:-}" ;;
     'image list --quiet') printf '%s' "${remaining_image:-}" ;;
+    'system status --format json') exit 64 ;;
+    'system status')
+        [ ! -f "$HOME/pkg/stopped" ] || exit 1
+        printf 'application install root: %s/pkg\n' "$HOME"
+        ;;
+    'system stop') touch "$HOME/pkg/stopped" ;;
     *) exit 90 ;;
 esac
 SH
 
 cat > "$test_dir/scripts/apple-launch-agent.sh" <<'SH'
 #!/bin/sh
+[ "${allow_pkg_removal:-0}:$*" = '1:runtime-remove' ] && exit 0
 echo 'Unexpected Apple login item removal' >&2
 exit 90
 SH
@@ -81,3 +89,37 @@ grep -Fq 'inventory could not be verified' "$test_dir/result"
 uninstall docker 1 > "$test_dir/result" 2>&1
 grep -Fq 'project cleanup reported an error' "$test_dir/result"
 echo 'Runtime uninstall preserves engines with remaining resources or unverified inventory.'
+
+# Keep the vendor-uninstall fixture away from any real package or system path.
+mkdir -p "$test_dir/pkg/bin"
+sed 's|^        pkg_root=/usr/local$|        pkg_root="$HOME/pkg"|' \
+    "$repo_root/scripts/uninstall-runtime.sh" > "$test_dir/scripts/uninstall-runtime.sh"
+cat > "$test_dir/pkgutil" <<'SH'
+#!/bin/sh
+[ "$*" = '--pkg-info com.apple.container-installer' ] && [ -f "$HOME/pkg/receipt" ]
+SH
+cat > "$test_dir/pkg/bin/uninstall-container.sh" <<'SH'
+#!/bin/sh
+set -eu
+[ "$*" = -k ] && [ -f "$HOME/pkg/stopped" ] || exit 90
+if [ "${pkg_uninstall_incomplete:-0}" = 0 ]; then
+    rm "$HOME/pkg/receipt" "$HOME/pkg/bin/container"
+fi
+SH
+cp "$test_dir/container" "$test_dir/pkg/bin/container"
+chmod +x "$test_dir/pkgutil" "$test_dir/pkg/bin/uninstall-container.sh"
+touch "$test_dir/pkg/receipt"
+
+uninstall_pkg() (
+    cd "$test_dir"
+    allow_pkg_removal=1 HOME="$test_dir" PATH="$test_dir:$PATH" sh ./scripts/uninstall-runtime.sh container 0
+)
+
+if pkg_uninstall_incomplete=1 uninstall_pkg > "$test_dir/result" 2>&1; then exit 1; fi
+grep -Fq '.pkg uninstall is incomplete' "$test_dir/result"
+test -f "$test_dir/pkg/receipt"
+rm "$test_dir/pkg/stopped"
+uninstall_pkg
+test ! -f "$test_dir/pkg/receipt"
+test ! -x "$test_dir/pkg/bin/container"
+echo 'Runtime uninstall uses the official .pkg uninstaller and verifies package removal.'

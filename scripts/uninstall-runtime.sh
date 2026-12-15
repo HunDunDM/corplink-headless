@@ -70,18 +70,42 @@ case "$1" in
         fi
         if ! engine_is_empty 'Apple container' "$containers" "$images"; then exit 0; fi
 
-        if ! command -v brew >/dev/null 2>&1 || ! brew list --formula container >/dev/null 2>&1; then
-            sh ./scripts/apple-launch-agent.sh runtime-remove
-            echo 'The legacy Apple container login task was removed. Engine uninstall applies to the Homebrew formula.'
-            exit 0
+        if engine_status="$(container system status --format json 2>/dev/null)"; then
+            install_root="$(printf '%s\n' "$engine_status" | /usr/bin/plutil -extract paths.installRoot raw -expect string -o - - 2>/dev/null)" ||
+                install_root="$(printf '%s\n' "$engine_status" | /usr/bin/plutil -extract installRoot raw -expect string -o - -)"
+        else
+            # Older .pkg releases print the engine installation root in plain text.
+            engine_status="$(container system status)"
+            install_root="$(printf '%s\n' "$engine_status" | sed -n 's/^application install root: //p')"
         fi
-        formula_prefix="$(brew --prefix container)"
-        if ! [ "$(command -v container)" -ef "$formula_prefix/bin/container" ]; then
-            echo 'Kept Apple container installed because the selected CLI differs from the Homebrew formula.' >&2
+        case "$install_root" in
+            /*) ;;
+            *) echo 'Kept Apple container installed because its engine did not report an absolute installation directory.' >&2; exit 1 ;;
+        esac
+
+        installation=''
+        if command -v brew >/dev/null 2>&1 && brew list --formula container >/dev/null 2>&1; then
+            formula_prefix="$(brew --prefix container)"
+            if [ "$install_root/bin/container" -ef "$formula_prefix/bin/container" ]; then
+                installation=brew
+            fi
+        fi
+        pkg_receipt=com.apple.container-installer
+        pkg_root=/usr/local
+        pkg_uninstaller="$pkg_root/bin/uninstall-container.sh"
+        if [ -z "$installation" ] && [ "$install_root" -ef "$pkg_root" ] && pkgutil --pkg-info "$pkg_receipt" >/dev/null 2>&1; then
+            if [ ! -x "$pkg_uninstaller" ]; then
+                echo 'Kept Apple container installed because the official .pkg uninstaller is missing.' >&2
+                exit 1
+            fi
+            installation=pkg
+        fi
+        if [ -z "$installation" ]; then
+            echo 'Kept Apple container installed because the running engine could not be matched to Homebrew or the official .pkg.' >&2
             exit 1
         fi
         # The regular container listing omits resources managed by these plugins.
-        if [ -d "$formula_prefix/libexec/container/plugins/machine-apiserver" ]; then
+        if [ -d "$install_root/libexec/container/plugins/machine-apiserver" ]; then
             if ! machines="$(container machine list --quiet)"; then
                 echo 'Kept Apple container installed because its machine inventory could not be verified.' >&2
                 exit 1
@@ -91,7 +115,7 @@ case "$1" in
                 exit 0
             fi
         fi
-        if [ -d "$formula_prefix/libexec/container/plugins/cluster" ]; then
+        if [ -d "$install_root/libexec/container/plugins/cluster" ]; then
             if ! clusters="$(container cluster list --quiet)"; then
                 echo 'Kept Apple container installed because its cluster inventory could not be verified.' >&2
                 exit 1
@@ -103,13 +127,24 @@ case "$1" in
         fi
 
         sh ./scripts/apple-launch-agent.sh runtime-remove
-        brew services stop container
+        if [ "$installation" = brew ]; then
+            brew services stop container
+        fi
         container system stop
         if container system status >/dev/null 2>&1; then
             echo 'Kept Apple container installed because its engine is still running.' >&2
             exit 1
         fi
-        brew uninstall --formula container
+        case "$installation" in
+            brew) brew uninstall --formula container ;;
+            pkg)
+                "$pkg_uninstaller" -k
+                if pkgutil --pkg-info "$pkg_receipt" >/dev/null 2>&1 || [ -x "$pkg_root/bin/container" ]; then
+                    echo 'Apple container .pkg uninstall is incomplete. Check the uninstaller output and administrator permissions.' >&2
+                    exit 1
+                fi
+                ;;
+        esac
         ;;
     docker)
         if ! command -v brew >/dev/null 2>&1 || ! brew list --cask docker-desktop >/dev/null 2>&1; then exit 0; fi

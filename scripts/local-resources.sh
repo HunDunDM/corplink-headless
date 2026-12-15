@@ -152,7 +152,7 @@ cleanup_apple_containers() {
         exit "$login_cleanup_status"
     fi
     if ! container system status >/dev/null 2>&1; then
-        echo 'Apple container services are unavailable. Run brew services restart container to finish resource cleanup.' >&2
+        echo 'Apple container services are unavailable. Start your Apple container engine and retry resource cleanup.' >&2
         exit 1
     fi
     all="$(apple_containers)"
@@ -260,6 +260,9 @@ EOF
 
 login_cleanup_status=0
 if [ "$action:$runtime" = uninstall:container ]; then
+    if ! command -v container >/dev/null 2>&1 && [ -x /usr/local/bin/container ]; then
+        export PATH="/usr/local/bin:$PATH"
+    fi
     if ! cleanup_apple_login_tasks; then
         echo 'Could not remove all Apple container login tasks for this project.' >&2
         login_cleanup_status=1

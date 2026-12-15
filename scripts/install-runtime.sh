@@ -38,6 +38,27 @@ docker_desktop_startup_hint() {
     echo 'In Docker Desktop > Settings > General, enable "Start Docker Desktop when you sign in to your computer".'
 }
 
+check_apple_dns_port() {
+    if ! tcp_sockets="$(netstat -anv -p tcp)" || ! udp_sockets="$(netstat -anv -p udp)"; then
+        echo 'Could not check local TCP and UDP port 53 for Apple container.' >&2
+        return 1
+    fi
+
+    # vmnet uses the macOS DNS responder. Other listeners can prevent it from binding.
+    conflicts="$(printf '%s\n' "$tcp_sockets" "$udp_sockets" | awk '
+        $4 ~ /[.]53$/ && (($1 ~ /^tcp/ && $6 == "LISTEN") || $1 ~ /^udp/) {
+            owner = ($1 ~ /^tcp/) ? $11 : $10
+            if (owner !~ /^mDNSResponder:[0-9]+$/) print $1, $4, owner
+        }
+    ')"
+    if [ -n "$conflicts" ]; then
+        echo 'Apple container installation requires port 53 to be available to macOS DNS. Conflicting listeners:' >&2
+        printf '%s\n' "$conflicts" >&2
+        echo 'Stop the conflicting DNS listener or move it to another port, then run make install again.' >&2
+        return 1
+    fi
+}
+
 apple_container_service_status() {
     service_info="$(brew services info container --json)" || return 1
     registered="$(printf '%s\n' "$service_info" | /usr/bin/plutil -extract 0.registered raw -expect bool -o - -)" || return 1
@@ -125,6 +146,7 @@ case "$1:$(uname -s)" in
         fi
         ;;
     container:Darwin)
+        check_apple_dns_port
         if command -v brew >/dev/null 2>&1 && brew list --formula container >/dev/null 2>&1; then
             echo 'Apple container is already installed through Homebrew.'
         elif command -v container >/dev/null 2>&1 || [ -x /usr/local/bin/container ]; then

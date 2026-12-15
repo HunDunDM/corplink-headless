@@ -74,7 +74,7 @@ make status                         # supervised services
 make shell                          # shell inside the container
 make stop                           # stop the container and keep the saved login
 make destroy                        # remove the container and locally built images
-make uninstall                      # clean up project resources and uninstall an empty Homebrew engine
+make uninstall                      # clean up project resources and uninstall an empty macOS engine
 ```
 
 `make stop` preserves the container's filesystem and Feilian login state.
@@ -91,10 +91,12 @@ its startup settings were kept. Run `make uninstall` while the selected engine
 is available so that it can verify the inventory.
 
 With an empty engine, Apple container mode removes the legacy engine LaunchAgent,
-stops the Homebrew service, and uninstalls the `container` formula. Docker mode
-disables Docker Desktop login startup and removes its cask when the selected
-engine is the local Homebrew-installed Docker Desktop. The cask uninstall
-preserves Docker Desktop's local data files and shared Docker CLI configuration.
+stops the engine, and uninstalls the running installation. For Homebrew, it
+also unregisters the login service. For the official `.pkg`, it runs Apple's
+uninstaller with `-k` to retain user data. Docker mode disables Docker Desktop
+login startup and removes its cask when the selected engine is the local
+Homebrew-installed Docker Desktop. The cask uninstall preserves Docker
+Desktop's local data files and shared Docker CLI configuration.
 
 ## Configuration
 
@@ -157,7 +159,11 @@ macOS 26 or later.
 
 ### Setup and login startup
 
-`make install` checks for an existing `container` CLI and uses Homebrew if it
+`make install` checks TCP and UDP port 53 before setting up Apple container.
+If another DNS process such as Clash is listening on that port, move its
+listener to another port or disable the listener before retrying.
+
+It then checks for an existing `container` CLI and uses Homebrew if it
 needs to install one. For Homebrew installations, it ensures the engine is
 registered for macOS login startup and reuses a healthy, registered service.
 Once the engine is ready, it installs the recommended Linux kernel if the
