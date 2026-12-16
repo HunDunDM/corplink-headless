@@ -16,10 +16,16 @@ cat > "$test_dir/brew" <<'SH'
 case "$*" in
     'list --cask docker-desktop') exit 0 ;;
     'list --formula container') [ "${apple_brew:-0}" = 1 ] ;;
+    'list --formula --pinned')
+        if [ -f "$HOME/pkg/pinned" ]; then echo container; fi
+        ;;
+    'pin --formula container') touch "$HOME/pkg/pinned" ;;
+    'unpin --formula container') rm "$HOME/pkg/pinned" ;;
     '--prefix container') [ "${apple_brew:-0}" = 1 ] && printf '%s/pkg\n' "$HOME" ;;
     'services stop container') [ "${apple_brew:-0}" = 1 ] ;;
     'uninstall --formula container')
-        [ "${apple_brew:-0}" = 1 ] && [ -f "$HOME/pkg/stopped" ] && rm "$HOME/pkg/bin/container"
+        [ "${apple_brew:-0}" = 1 ] && [ -f "$HOME/pkg/stopped" ] && [ ! -e "$HOME/pkg/pinned" ] &&
+            [ "${brew_uninstall_error:-0}" = 0 ] && rm "$HOME/pkg/bin/container"
         ;;
     *) echo "Unexpected Homebrew mutation: $*" >&2; exit 90 ;;
 esac
@@ -202,10 +208,12 @@ rm "$test_dir/pkg/stopped"
 cp "$test_dir/container" "$test_dir/pkg/bin/container"
 mkdir -p "$pkg_data_dir/content" "$pkg_data_dir/kernels" "$test_dir/.config/container" "$test_dir/xdg/container"
 touch "$pkg_data_dir/content/builder-image" "$pkg_data_dir/kernels/default.kernel-arm64" \
-    "$test_dir/.config/container/config.toml" "$test_dir/xdg/container/config.toml" "$test_dir/apple-defaults"
+    "$test_dir/.config/container/config.toml" "$test_dir/xdg/container/config.toml" "$test_dir/apple-defaults" \
+    "$test_dir/pkg/pinned"
 apple_brew=1 remaining_image=shared uninstall_pkg > "$test_dir/result" 2>&1
 grep -Fq 'other containers, images, or volumes remain' "$test_dir/result"
 test -f "$pkg_data_dir/content/builder-image"
+test -f "$test_dir/pkg/pinned"
 test ! -f "$test_dir/pkg/stopped"
 if apple_brew=1 volume_inventory_error=1 uninstall_pkg > "$test_dir/result" 2>&1; then exit 1; fi
 grep -Fq 'volume inventory could not be verified' "$test_dir/result"
@@ -215,7 +223,12 @@ if apple_brew=1 pkg_app_root="$test_dir/custom-data" uninstall_pkg > "$test_dir/
 grep -Fq 'custom or unverifiable data directory' "$test_dir/result"
 test ! -f "$test_dir/pkg/stopped"
 
+if apple_brew=1 brew_uninstall_error=1 uninstall_pkg > "$test_dir/result" 2>&1; then exit 1; fi
+test -f "$test_dir/pkg/pinned"
+test -f "$pkg_data_dir/content/builder-image"
+rm "$test_dir/pkg/stopped"
 apple_brew=1 uninstall_pkg
+test ! -e "$test_dir/pkg/pinned"
 test ! -x "$test_dir/pkg/bin/container"
 test ! -e "$pkg_data_dir"
 test ! -e "$test_dir/.config/container/config.toml"

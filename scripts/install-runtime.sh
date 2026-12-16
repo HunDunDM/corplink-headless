@@ -64,17 +64,9 @@ check_apple_dns_ports() {
 }
 
 apple_container_service_status() {
-    service_info="$(run_runtime brew services info container --json)" || return 1
+    service_info="$(apple_container_brew_service_info)" || return 1
     registered="$(printf '%s\n' "$service_info" | /usr/bin/plutil -extract 0.registered raw -expect bool -o - -)" || return 1
     loaded="$(printf '%s\n' "$service_info" | /usr/bin/plutil -extract 0.loaded raw -expect bool -o - -)" || return 1
-    service_file="$(printf '%s\n' "$service_info" | /usr/bin/plutil -extract 0.file raw -expect string -o - -)" || return 1
-
-    case "$service_file" in
-        /Library/LaunchDaemons/*)
-            echo 'Homebrew has a system-wide container service. Disable it before registering a per-user login service.' >&2
-            return 1
-            ;;
-    esac
 
     case "$registered:$loaded" in
         true:true)
@@ -95,15 +87,7 @@ apple_container_service_status() {
         *) run_runtime brew services start container >&2 || return 1 ;;
     esac
 
-    for attempt in 1 2 3 4 5; do
-        if engine_status="$(run_runtime container system status --format json 2>/dev/null)"; then
-            printf '%s\n' "$engine_status"
-            return 0
-        fi
-        [ "$attempt" = 5 ] || sleep 1
-    done
-    echo 'Apple container did not become ready. Check brew services info container and the Homebrew service log.' >&2
-    return 1
+    apple_container_wait_for_engine container
 }
 
 case "$1:$(uname -s)" in
@@ -150,6 +134,7 @@ case "$1:$(uname -s)" in
         fi
         ;;
     container:Darwin)
+        . "$(dirname "$0")/apple-runtime.sh"
         check_apple_dns_ports
         if command -v brew >/dev/null 2>&1 && run_runtime brew list --formula container >/dev/null 2>&1; then
             echo 'Apple container is already installed through Homebrew.'
@@ -161,14 +146,10 @@ case "$1:$(uname -s)" in
             run_runtime brew install --formula container
         fi
 
-        if ! container_cli="$(command -v container)"; then
-            echo 'The container CLI is missing from PATH. Add the Homebrew bin directory to your PATH and run make install again.' >&2
-            exit 1
-        fi
-        brew_container="$(run_runtime brew --prefix container)/bin/container"
-        if ! [ "$container_cli" -ef "$brew_container" ]; then
-            echo 'The container on PATH differs from the Homebrew CLI. Update PATH or finish the .pkg migration before enabling login startup.' >&2
-            exit 1
+        apple_container_brew_cli >/dev/null
+        pinned_formulae="$(run_runtime brew list --formula --pinned)"
+        if ! printf '%s\n' "$pinned_formulae" | grep -Fxq container; then
+            run_runtime brew pin --formula container
         fi
 
         engine_status="$(apple_container_service_status)"

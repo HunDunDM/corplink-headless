@@ -77,6 +77,7 @@ make status                         # supervised services
 make shell                          # shell inside the container
 make stop                           # stop the container and keep the saved login
 make restart                        # stop, then start with the saved login
+make upgrade                        # upgrade Apple container or show Docker Desktop instructions
 make destroy                        # remove the container and locally built images
 make uninstall                      # clean up project resources and uninstall an empty macOS engine
 ```
@@ -164,7 +165,8 @@ under **Settings > Advanced** and open a new terminal.
 
 Set `RUNTIME=docker` in `config.env` for subsequent project commands. Once the
 engine is running, `make start` creates or resumes the proxy and sets its
-restart policy.
+restart policy. In Docker mode, `make upgrade` directs you to **Check for
+updates** in Docker Desktop.
 
 ## Apple container on macOS
 
@@ -181,8 +183,9 @@ such as Clash occupies one of those ports, move or disable that listener
 before retrying.
 
 It then checks for an existing `container` CLI and uses Homebrew if it
-needs to install one. For Homebrew installations, it ensures the engine is
-registered for macOS login startup and reuses a healthy, registered service.
+needs to install one. For Homebrew installations, it pins the installed
+version and registers the engine for macOS login startup. It reuses a healthy,
+registered service.
 Once the engine is ready, it installs the recommended Linux kernel if the
 default kernel is missing. For an existing `.pkg` installation, follow the
 [migration steps](#switching-from-the-previous-pkg-setup) to enable Homebrew
@@ -198,17 +201,19 @@ container. It also restarts the container if it exits.
 
 ### Upgrading Apple container
 
-Stop the Homebrew login task and shut down the Apple container engine before
-upgrading. This interrupts running containers. After starting the service
-again, the proxy LaunchAgent resumes the existing Corplink container if it is
-enabled.
+With Apple container selected, use `make upgrade` to upgrade its Homebrew installation.
+If Homebrew has an update, the command stops the engine, temporarily removes
+its pin if present, upgrades the formula, and restores the previous pin and
+service settings. It leaves a stopped engine stopped.
 
 ```bash
-brew services stop container
-container system stop
-brew upgrade container
-brew services start container
+make upgrade
 ```
+
+Upgrading interrupts running containers. If the proxy LaunchAgent is enabled,
+it resumes the existing Corplink container when the engine is ready. If the
+upgrade fails, the command attempts to restore the previous pin and running
+state using the installed formula.
 
 ### Switching from the previous `.pkg` setup
 

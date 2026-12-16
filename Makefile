@@ -45,7 +45,7 @@ else
 $(error RUNTIME must be auto, docker, or container)
 endif
 
-.PHONY: install build test check-config start stop restart logs status shell destroy uninstall
+.PHONY: install upgrade build test check-config start stop restart logs status shell destroy uninstall
 
 build_image = run_runtime $(build_cmd) --build-arg GOPROXY="$$build_goproxy" --label "$(managed_label)" \
 	--label "$(resource_label_prefix).image-ref=$(IMAGE)" -t "$(IMAGE)" .
@@ -59,6 +59,9 @@ build:
 
 install:
 	@sh ./scripts/install-runtime.sh "$(runtime)"
+
+upgrade:
+	@sh ./scripts/upgrade-runtime.sh "$(runtime)"
 
 test:
 	@set -e; $(runtime_command); \

@@ -225,7 +225,18 @@ EOF
         fi
         case "$installation" in
             brew)
-                run_runtime brew uninstall --formula container
+                pinned_formulae="$(run_runtime brew list --formula --pinned)"
+                was_pinned=false
+                if printf '%s\n' "$pinned_formulae" | grep -Fxq container; then
+                    run_runtime brew unpin --formula container
+                    was_pinned=true
+                fi
+                if ! run_runtime brew uninstall --formula container; then
+                    if [ "$was_pinned" = true ]; then
+                        run_runtime brew pin --formula container
+                    fi
+                    exit 1
+                fi
                 run_runtime rm -rf "$data_root"
                 ;;
             pkg)
