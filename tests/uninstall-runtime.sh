@@ -57,6 +57,10 @@ case "$*" in
     'list --all --quiet') printf '%s' "${remaining_container:-}" ;;
     'list --quiet') printf '%s' "${running_container:-}" ;;
     'image list --quiet') printf '%s' "${remaining_image:-}" ;;
+    'volume list --quiet')
+        [ "${volume_inventory_error:-0}" != 1 ] || exit 1
+        printf '%s' "${remaining_volume:-}"
+        ;;
     'system status --format json') exit 64 ;;
     'system status')
         [ ! -f "$HOME/pkg/stopped" ] || exit 1
@@ -103,7 +107,7 @@ if grep -Fq 'brew' "$test_dir/commands"; then exit 1; fi
 selected_engine='OrbStack|other' remaining_image='alpine:latest' uninstall docker 0 > "$test_dir/result"
 grep -Fxq '  docker image rm --no-prune alpine:latest' "$test_dir/result"
 remaining_container="$(printf '%s\n' buildkit other-container)" remaining_image=other uninstall container 0 > "$test_dir/result" 2> "$test_dir/commands"
-grep -Fq 'other containers or images remain' "$test_dir/result"
+grep -Fq 'other containers, images, or volumes remain' "$test_dir/result"
 grep -Fxq 'other' "$test_dir/result"
 grep -Fxq '  container builder delete' "$test_dir/result"
 if grep -Fq 'container builder stop' "$test_dir/result"; then exit 1; fi
@@ -112,6 +116,7 @@ grep -Fxq '  container delete other-container' "$test_dir/result"
 grep -Fxq '  container image delete other' "$test_dir/result"
 grep -Fxq 'run: container list --all --quiet' "$test_dir/commands"
 grep -Fxq 'run: container image list --quiet' "$test_dir/commands"
+grep -Fxq 'run: container volume list --quiet' "$test_dir/commands"
 if grep -Eq '^run: container (builder|stop|delete|image delete)' "$test_dir/commands"; then exit 1; fi
 
 remaining_container=buildkit running_container=buildkit uninstall container 0 > "$test_dir/result" 2> "$test_dir/commands"
@@ -170,6 +175,14 @@ uninstall_pkg() (
 )
 
 mkdir "$test_dir/custom-data"
+remaining_volume="$(printf '%s\n' app-data database-data)" uninstall_pkg > "$test_dir/result" 2> "$test_dir/commands"
+grep -Fxq 'Remaining volumes' "$test_dir/result"
+grep -Fxq '  container volume delete app-data' "$test_dir/result"
+grep -Fxq '  container volume delete database-data' "$test_dir/result"
+if grep -Eq '^run: container (volume delete|system stop)' "$test_dir/commands"; then exit 1; fi
+test -f "$test_dir/pkg/receipt"
+test -f "$pkg_data_dir/user-data"
+
 if pkg_app_root="$test_dir/custom-data" uninstall_pkg > "$test_dir/result" 2>&1; then exit 1; fi
 grep -Fq 'custom or unverifiable data directory' "$test_dir/result"
 test ! -f "$test_dir/pkg/stopped"
@@ -191,7 +204,11 @@ mkdir -p "$pkg_data_dir/content" "$pkg_data_dir/kernels" "$test_dir/.config/cont
 touch "$pkg_data_dir/content/builder-image" "$pkg_data_dir/kernels/default.kernel-arm64" \
     "$test_dir/.config/container/config.toml" "$test_dir/xdg/container/config.toml" "$test_dir/apple-defaults"
 apple_brew=1 remaining_image=shared uninstall_pkg > "$test_dir/result" 2>&1
-grep -Fq 'other containers or images remain' "$test_dir/result"
+grep -Fq 'other containers, images, or volumes remain' "$test_dir/result"
+test -f "$pkg_data_dir/content/builder-image"
+test ! -f "$test_dir/pkg/stopped"
+if apple_brew=1 volume_inventory_error=1 uninstall_pkg > "$test_dir/result" 2>&1; then exit 1; fi
+grep -Fq 'volume inventory could not be verified' "$test_dir/result"
 test -f "$pkg_data_dir/content/builder-image"
 test ! -f "$test_dir/pkg/stopped"
 if apple_brew=1 pkg_app_root="$test_dir/custom-data" uninstall_pkg > "$test_dir/result" 2>&1; then exit 1; fi

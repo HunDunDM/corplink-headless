@@ -12,7 +12,7 @@ RUN set -eux; \
       arm64) deb_url="${CORPLINK_DEB_ARM64_URL}" ;; \
       *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
     esac; \
-    wget -q -O corplink.deb "${deb_url}"; \
+    wget --no-verbose --timeout=30 --tries=3 -O corplink.deb "${deb_url}"; \
     dpkg-deb -x corplink.deb /tmp/feilian; \
     install -D -m 0755 /tmp/feilian/opt/apps/com.volcengine.feilian/files/corplink-service /out/corplink-service; \
     rm -rf /tmp/feilian corplink.deb

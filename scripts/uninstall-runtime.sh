@@ -90,8 +90,12 @@ case "$1" in
             echo 'Kept Apple container installed because its container and image inventory could not be verified.' >&2
             exit 1
         fi
-        if [ -n "$containers$images" ]; then
-            echo 'Kept Apple container installed with its startup settings because other containers or images remain.'
+        if ! volumes="$(run_runtime container volume list --quiet)"; then
+            echo 'Kept Apple container installed because its volume inventory could not be verified.' >&2
+            exit 1
+        fi
+        if [ -n "$containers$images$volumes" ]; then
+            echo 'Kept Apple container installed with its startup settings because other containers, images, or volumes remain.'
             if [ -n "$containers" ]; then
                 printf 'Remaining containers\n%s\n' "$containers"
                 printf 'Stop running containers before deleting them\n'
@@ -122,6 +126,10 @@ EOF
             if [ -n "$images" ]; then
                 printf 'Remaining images\n%s\nRemove images after deleting the containers that use them\n' "$images"
                 show_removal_commands "$images" container image delete
+            fi
+            if [ -n "$volumes" ]; then
+                printf 'Remaining volumes\n%s\nRemove volumes after deleting the containers that use them\n' "$volumes"
+                show_removal_commands "$volumes" container volume delete
             fi
             show_cleanup_hint container
             exit 0

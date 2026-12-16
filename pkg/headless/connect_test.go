@@ -14,7 +14,7 @@ import (
 
 type vpnConnectionStub struct {
 	State
-	status  func(int) (*proto.VpnStatusResponse, error)
+	status  func(context.Context, int) (*proto.VpnStatusResponse, error)
 	checked int
 }
 
@@ -30,9 +30,9 @@ func (*vpnConnectionStub) GetVPNServerID() int       { return -1 }
 func (*vpnConnectionStub) GetVPNMode() proto.VpnMode { return proto.VpnMode_Split }
 func (*vpnConnectionStub) GetCompanyCode() string    { return "example" }
 
-func (s *vpnConnectionStub) GetVpnStatus(context.Context, *proto.EmptyRequest, ...grpc.CallOption) (*proto.VpnStatusResponse, error) {
+func (s *vpnConnectionStub) GetVpnStatus(ctx context.Context, _ *proto.EmptyRequest, _ ...grpc.CallOption) (*proto.VpnStatusResponse, error) {
 	s.checked++
-	return s.status(s.checked)
+	return s.status(ctx, s.checked)
 }
 
 func TestInitialVPNConnection(t *testing.T) {
@@ -50,7 +50,7 @@ func TestInitialVPNConnection(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				client := &vpnConnectionStub{status: func(check int) (*proto.VpnStatusResponse, error) {
+				client := &vpnConnectionStub{status: func(_ context.Context, check int) (*proto.VpnStatusResponse, error) {
 					if check == tc.failAt {
 						return nil, rpcError
 					}
@@ -82,8 +82,48 @@ func TestInitialVPNConnection(t *testing.T) {
 	}
 }
 
+func TestInitialVPNConnectionStatusDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &vpnConnectionStub{status: func(ctx context.Context, _ int) (*proto.VpnStatusResponse, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}}
+		start := time.Now()
+		err := Connect().Execute(t.Context(), client)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Execute() error = %v, wanted deadline exceeded", err)
+		}
+		if elapsed := time.Since(start); elapsed != time.Minute {
+			t.Errorf("elapsed time = %s, wanted 1 minute", elapsed)
+		}
+	})
+}
+
+func TestWaitExitCancelsStatusPoll(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		started := make(chan struct{})
+		go func() {
+			<-started
+			cancel()
+		}()
+		client := &vpnConnectionStub{status: func(ctx context.Context, _ int) (*proto.VpnStatusResponse, error) {
+			close(started)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}}
+		if err := WaitExit().Execute(ctx, client); err != nil {
+			t.Fatalf("Execute() error = %v", err)
+		}
+		if client.checked != 1 {
+			t.Errorf("checks = %d, wanted 1", client.checked)
+		}
+	})
+}
+
 func TestGetVpnStatusMissingData(t *testing.T) {
-	client := &vpnConnectionStub{status: func(int) (*proto.VpnStatusResponse, error) {
+	client := &vpnConnectionStub{status: func(context.Context, int) (*proto.VpnStatusResponse, error) {
 		return &proto.VpnStatusResponse{}, nil
 	}}
 	connected, err := GetVpnStatus(t.Context(), client)

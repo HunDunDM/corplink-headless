@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/overvenus/corplink-headless/pkg/headless"
 	"github.com/overvenus/corplink-headless/pkg/proto"
@@ -53,10 +55,11 @@ func main() {
 			return err
 		}
 
-		ctx := context.Background()
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT)
+		defer stop()
 		return cli.Run(ctx)
 	}()
-	if err != nil {
+	if err != nil && !errors.Is(err, context.Canceled) {
 		log.Printf("%s", err)
 	}
 }

@@ -76,6 +76,7 @@ make logs                           # scan the QR code, watch login
 make status                         # supervised services
 make shell                          # shell inside the container
 make stop                           # stop the container and keep the saved login
+make restart                        # stop, then start with the saved login
 make destroy                        # remove the container and locally built images
 make uninstall                      # clean up project resources and uninstall an empty macOS engine
 ```
@@ -83,13 +84,15 @@ make uninstall                      # clean up project resources and uninstall a
 `make stop` preserves the container's filesystem and Feilian login state.
 With Docker, it also disables the restart policy so the container stays
 stopped after a Docker daemon restart. `make start` restores `--restart=always`
-after successfully starting the container.
+after successfully starting the container. `make restart` runs `make stop`
+followed by `make start` if the stop succeeds.
 
 With Apple container, `make stop` removes the proxy LaunchAgent even if the
 container has already been deleted. `make uninstall` removes this project's
 containers and images in the selected runtime, plus the project's proxy
 LaunchAgents in Apple container mode. It then lists any remaining containers
-and images, along with commands you can run to remove individual resources.
+and images, as well as persistent volumes in Apple container mode, with
+commands you can run to remove individual resources.
 Run only the commands for resources you no longer use, then rerun
 `make uninstall` while the selected engine is still available. The Apple
 BuildKit VM and base images are shared with other projects and are left for
@@ -98,12 +101,13 @@ manual removal.
 For a Docker builder managed by Buildx, use `docker buildx ls` to find the
 builder and `docker buildx rm BUILDER` to remove its registration and container.
 
-On macOS, with an empty engine, Apple container mode removes the legacy engine
-LaunchAgent, stops the engine, and uninstalls the running installation. Both
-Homebrew and official `.pkg` uninstalls delete the default Apple container data
-directory, including service images, BuildKit caches, kernels, and volumes, and
-remove user settings. For Homebrew, `make uninstall` also unregisters the login
-service. For the official `.pkg`, it calls Apple's uninstaller with `-d`.
+On macOS, with an empty engine and no volumes, Apple container mode removes the
+legacy engine LaunchAgent, stops the engine, and uninstalls the running
+installation. Both Homebrew and official `.pkg` uninstalls delete the default
+Apple container data directory, including service images, BuildKit caches, and
+kernels, and remove user settings. For Homebrew, `make uninstall` also
+unregisters the login service. For the official `.pkg`, it calls Apple's
+uninstaller with `-d`.
 An engine using a custom data directory requires manual cleanup.
 Docker mode disables Docker Desktop login startup and removes its cask when the
 selected engine is the local Homebrew-installed Docker Desktop. The cask

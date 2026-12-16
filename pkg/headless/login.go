@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"time"
 
 	"github.com/overvenus/corplink-headless/pkg/proto"
 	"github.com/skip2/go-qrcode"
@@ -240,7 +239,9 @@ func (s *loginState) Execute(ctx context.Context, cli State) error {
 				fmt.Printf("login success, company code: %s\n", cli.GetCompanyCode())
 				return nil
 			}
-			time.Sleep(time.Second)
+			if err := waitForPoll(ctx); err != nil {
+				return err
+			}
 		}
 		log.Printf("failed to verify login token: %s", err1)
 	}
