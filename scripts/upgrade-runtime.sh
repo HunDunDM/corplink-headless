@@ -29,12 +29,6 @@ brew_container="$(apple_container_brew_cli)"
 
 # With no formula arguments, brew outdated exits successfully even when updates are available.
 outdated_formulae="$(run_runtime brew outdated --formula --quiet)"
-if ! printf '%s\n' "$outdated_formulae" | grep -Fxq container; then
-    echo 'Apple container is already up to date.'
-    exit 0
-fi
-
-pinned_formulae="$(run_runtime brew list --formula --pinned)"
 service_info="$(apple_container_brew_service_info)"
 registered="$(printf '%s\n' "$service_info" | /usr/bin/plutil -extract 0.registered raw -expect bool -o - -)"
 loaded="$(printf '%s\n' "$service_info" | /usr/bin/plutil -extract 0.loaded raw -expect bool -o - -)"
@@ -80,37 +74,70 @@ resume_engine() {
     apple_container_wait_for_engine "$brew_container" >/dev/null
 }
 
-restore_pin=false
-finish_upgrade() {
-    upgrade_status=$?
-    trap - EXIT
-    if [ "$restore_pin" = true ] && ! run_runtime brew pin --formula container; then
-        echo 'Could not restore the Homebrew pin for Apple container.' >&2
-        upgrade_status=1
+upgrade_brew_formula() (
+    pinned_formulae="$(run_runtime brew list --formula --pinned)"
+    restore_pin=false
+    finish_upgrade() {
+        upgrade_status=$?
+        trap - EXIT
+        if [ "$restore_pin" = true ] && ! run_runtime brew pin --formula container; then
+            echo 'Could not restore the Homebrew pin for Apple container.' >&2
+            upgrade_status=1
+        fi
+        if ! resume_engine; then
+            echo 'Could not restore the Apple container engine to its previous running state.' >&2
+            upgrade_status=1
+        fi
+        exit "$upgrade_status"
+    }
+    trap finish_upgrade EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+
+    if [ "$loaded" = true ]; then
+        run_runtime brew services stop container
     fi
-    if ! resume_engine; then
-        echo 'Could not restore the Apple container engine to its previous running state.' >&2
-        upgrade_status=1
+    run_runtime "$brew_container" system stop
+    if run_runtime "$brew_container" system status >/dev/null 2>&1; then
+        echo 'Apple container is still running. Stop the engine before upgrading.' >&2
+        exit 1
     fi
-    exit "$upgrade_status"
-}
 
-trap finish_upgrade EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+    if printf '%s\n' "$pinned_formulae" | grep -Fxq container; then
+        restore_pin=true
+        run_runtime brew unpin --formula container
+    fi
+    run_runtime env HOMEBREW_NO_AUTO_UPDATE=1 brew upgrade --formula container
+)
 
-if [ "$loaded" = true ]; then
-    run_runtime brew services stop container
-fi
-run_runtime "$brew_container" system stop
-if run_runtime "$brew_container" system status >/dev/null 2>&1; then
-    echo 'Apple container is still running. Stop the engine before upgrading.' >&2
-    exit 1
-fi
+upgrade_default_kernel() (
+    if [ -z "$resume_method" ]; then
+        # Installing the kernel requires a running API server, even with the engine stopped at entry.
+        stop_temporary_engine() {
+            kernel_status=$?
+            trap - EXIT
+            if ! run_runtime "$brew_container" system stop ||
+                run_runtime "$brew_container" system status >/dev/null 2>&1; then
+                echo 'Could not stop the Apple container engine after updating the kernel.' >&2
+                kernel_status=1
+            fi
+            exit "$kernel_status"
+        }
+        trap stop_temporary_engine EXIT
+        trap 'exit 129' HUP
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+        run_runtime "$brew_container" system start --disable-kernel-install
+    fi
 
-if printf '%s\n' "$pinned_formulae" | grep -Fxq container; then
-    restore_pin=true
-    run_runtime brew unpin --formula container
+    apple_container_wait_for_engine "$brew_container" >/dev/null
+    run_runtime "$brew_container" system kernel set --recommended --force
+)
+
+if printf '%s\n' "$outdated_formulae" | grep -Fxq container; then
+    upgrade_brew_formula
+else
+    echo 'Apple container is already up to date. Updating its recommended Linux kernel.'
 fi
-run_runtime env HOMEBREW_NO_AUTO_UPDATE=1 brew upgrade --formula container
+upgrade_default_kernel

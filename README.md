@@ -204,16 +204,23 @@ container. It also restarts the container if it exits.
 With Apple container selected, use `make upgrade` to upgrade its Homebrew installation.
 If Homebrew has an update, the command stops the engine, temporarily removes
 its pin if present, upgrades the formula, and restores the previous pin and
-service settings. It leaves a stopped engine stopped.
+service settings. It also downloads and installs the recommended Linux kernel
+with `container system kernel set --recommended --force`, even when the
+formula is already current.
 
 ```bash
 make upgrade
 ```
 
-Upgrading interrupts running containers. If the proxy LaunchAgent is enabled,
-it resumes the existing Corplink container when the engine is ready. If the
-upgrade fails, the command attempts to restore the previous pin and running
-state using the installed formula.
+An engine upgrade interrupts running containers. If the proxy LaunchAgent is
+enabled, it resumes the existing Corplink container when the engine is ready.
+A kernel-only upgrade leaves running containers running. If the engine was
+stopped, the command starts it temporarily to install the kernel and stops it
+afterward. Existing containers continue to use the kernel saved in their
+bundles. New containers use the updated default.
+
+If the Homebrew upgrade fails, the command attempts to restore the previous
+pin and running state using the installed formula.
 
 ### Switching from the previous `.pkg` setup
 

@@ -86,9 +86,14 @@ case "$*" in
         echo 'container system stop' >> "$HOME/mutations"
         rm -f "$HOME/running"
         ;;
-    "system start --disable-kernel-install --app-root $HOME/data")
+    'system start --disable-kernel-install'|"system start --disable-kernel-install --app-root $HOME/data")
         echo 'container system start' >> "$HOME/mutations"
         touch "$HOME/running"
+        ;;
+    'system kernel set --recommended --force')
+        test -f "$HOME/running"
+        echo "container $*" >> "$HOME/mutations"
+        exit "${kernel_upgrade_status:-0}"
         ;;
     *) exit 90 ;;
 esac
@@ -117,15 +122,17 @@ test -f "$test_dir/pinned"
 
 : > "$test_dir/mutations"
 update_available=0 runtime_command upgrade
-test ! -s "$test_dir/mutations"
+kernel_update='container system kernel set --recommended --force'
+test "$(cat "$test_dir/mutations")" = "$kernel_update"
 test -f "$test_dir/running"
 test -f "$test_dir/pinned"
 
+: > "$test_dir/mutations"
 expected="$(printf '%s\n' 'brew services stop container' 'container system stop' \
     'brew unpin --formula container' 'brew upgrade --formula container' 'brew pin --formula container' \
     'brew services start container')"
 runtime_command upgrade
-test "$(cat "$test_dir/mutations")" = "$expected"
+test "$(cat "$test_dir/mutations")" = "$(printf '%s\n' "$expected" "$kernel_update")"
 test -f "$test_dir/running"
 test -f "$test_dir/pinned"
 
@@ -140,7 +147,16 @@ test -f "$test_dir/pinned"
 : > "$test_dir/mutations"
 rm "$test_dir/pinned" "$test_dir/running"
 registered=false loaded=false runtime_command upgrade
-test "$(cat "$test_dir/mutations")" = "$(printf '%s\n' 'container system stop' 'brew upgrade --formula container')"
+test "$(cat "$test_dir/mutations")" = "$(printf '%s\n' 'container system stop' \
+    'brew upgrade --formula container' 'container system start' "$kernel_update" 'container system stop')"
+test ! -e "$test_dir/running"
+test ! -e "$test_dir/pinned"
+
+: > "$test_dir/mutations"
+status=0
+update_available=0 registered=false loaded=false kernel_upgrade_status=24 runtime_command upgrade || status=$?
+test "$status" -eq 24
+test "$(cat "$test_dir/mutations")" = "$(printf '%s\n' 'container system start' "$kernel_update" 'container system stop')"
 test ! -e "$test_dir/running"
 test ! -e "$test_dir/pinned"
 
@@ -148,12 +164,12 @@ test ! -e "$test_dir/pinned"
 touch "$test_dir/running"
 registered=false runtime_command upgrade
 test "$(cat "$test_dir/mutations")" = "$(printf '%s\n' 'brew services stop container' \
-    'container system stop' 'brew upgrade --formula container' 'brew services run container')"
+    'container system stop' 'brew upgrade --formula container' 'brew services run container' "$kernel_update")"
 
 : > "$test_dir/mutations"
 registered=false loaded=false runtime_command upgrade
 test "$(cat "$test_dir/mutations")" = "$(printf '%s\n' 'container system stop' \
-    'brew upgrade --formula container' 'container system start')"
+    'brew upgrade --formula container' 'container system start' "$kernel_update")"
 test -f "$test_dir/running"
 test ! -e "$test_dir/pinned"
 
