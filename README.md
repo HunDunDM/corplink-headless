@@ -23,7 +23,10 @@ make logs
 ```
 
 `make start` builds the local image if needed, then creates or resumes the
-container. Scan the QR code in the logs with the Feilian app. When you see
+container. On macOS in Apple container mode, it stops the running BuildKit VM
+after the build or when the image already exists, before starting the proxy.
+The builder and its cache stay available for the next build. Scan the QR code
+in the logs with the Feilian app. When you see
 `login success`, press Ctrl+C and then `q` to exit the log viewer.
 
 Configure your client to use **HTTP or SOCKS5 at `127.0.0.1:8888`**. Docker and

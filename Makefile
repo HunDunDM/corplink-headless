@@ -80,9 +80,17 @@ check-config:
 # Create a container or start the existing one with its login state.
 start: check-config
 	@$(runtime_command); $(ensure_runtime)
-	@$(runtime_command); if ! run_runtime $(runtime) image inspect "$(IMAGE)" >/dev/null 2>&1; then \
-		$(build_image); \
-	fi
+	@$(runtime_command); build_status=0; \
+	if ! run_runtime $(runtime) image inspect "$(IMAGE)" >/dev/null 2>&1; then \
+		$(build_image) || build_status=$$?; \
+	fi; \
+	if [ "$(runtime)" = container ]; then \
+		running="$$(run_runtime container list --quiet)" || exit 1; \
+		if printf '%s\n' "$$running" | grep -Fxq buildkit; then \
+			run_runtime container builder stop || exit 1; \
+		fi; \
+	fi; \
+	exit "$$build_status"
 	@$(local_resources) start $(resource_args) $(container_args)
 
 stop:
