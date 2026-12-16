@@ -40,21 +40,23 @@ docker_desktop_startup_hint() {
     echo 'In Docker Desktop > Settings > General, enable "Start Docker Desktop when you sign in to your computer".'
 }
 
-check_apple_dns_port() {
+check_apple_dns_ports() {
     if ! tcp_sockets="$(run_runtime netstat -anv -p tcp)" || ! udp_sockets="$(run_runtime netstat -anv -p udp)"; then
-        echo 'Could not check local TCP and UDP port 53 for Apple container.' >&2
+        echo 'Could not check local TCP and UDP ports 53, 1053, and 2053 for Apple container.' >&2
         return 1
     fi
 
-    # vmnet uses the macOS DNS responder. Other listeners can prevent it from binding.
+    # vmnet relies on mDNSResponder on port 53. The API server binds the other ports on IPv4 loopback.
     conflicts="$(printf '%s\n' "$tcp_sockets" "$udp_sockets" | awk '
-        $4 ~ /[.]53$/ && (($1 ~ /^tcp/ && $6 == "LISTEN") || $1 ~ /^udp/) {
+        ($1 ~ /^tcp/ && $6 == "LISTEN") || $1 ~ /^udp/ {
             owner = ($1 ~ /^tcp/) ? $11 : $10
-            if (owner !~ /^mDNSResponder:[0-9]+$/) print $1, $4, owner
+            if ($4 ~ /[.]53$/ && owner !~ /^mDNSResponder:[0-9]+$/) print $1, $4, owner
+            if ($1 ~ /^(tcp|udp)(4|46)$/ && $4 ~ /^(\*|0[.]0[.]0[.]0|127[.]0[.]0[.]1)[.](1053|2053)$/ &&
+                owner !~ /^container-apiser(ver)?:[0-9]+$/) print $1, $4, owner
         }
     ')"
     if [ -n "$conflicts" ]; then
-        echo 'Apple container installation requires port 53 to be available to macOS DNS. Conflicting listeners:' >&2
+        echo 'Apple container needs DNS ports 53, 1053, and 2053. Conflicting listeners:' >&2
         printf '%s\n' "$conflicts" >&2
         echo 'Stop the conflicting DNS listener or move it to another port, then run make install again.' >&2
         return 1
@@ -148,7 +150,7 @@ case "$1:$(uname -s)" in
         fi
         ;;
     container:Darwin)
-        check_apple_dns_port
+        check_apple_dns_ports
         if command -v brew >/dev/null 2>&1 && run_runtime brew list --formula container >/dev/null 2>&1; then
             echo 'Apple container is already installed through Homebrew.'
         elif command -v container >/dev/null 2>&1 || [ -x /usr/local/bin/container ]; then

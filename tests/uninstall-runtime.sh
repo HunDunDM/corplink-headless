@@ -15,7 +15,12 @@ cat > "$test_dir/brew" <<'SH'
 #!/bin/sh
 case "$*" in
     'list --cask docker-desktop') exit 0 ;;
-    'list --formula container') exit 1 ;;
+    'list --formula container') [ "${apple_brew:-0}" = 1 ] ;;
+    '--prefix container') [ "${apple_brew:-0}" = 1 ] && printf '%s/pkg\n' "$HOME" ;;
+    'services stop container') [ "${apple_brew:-0}" = 1 ] ;;
+    'uninstall --formula container')
+        [ "${apple_brew:-0}" = 1 ] && [ -f "$HOME/pkg/stopped" ] && rm "$HOME/pkg/bin/container"
+        ;;
     *) echo "Unexpected Homebrew mutation: $*" >&2; exit 90 ;;
 esac
 SH
@@ -50,6 +55,7 @@ cat > "$test_dir/container" <<'SH'
 #!/bin/sh
 case "$*" in
     'list --all --quiet') printf '%s' "${remaining_container:-}" ;;
+    'list --quiet') printf '%s' "${running_container:-}" ;;
     'image list --quiet') printf '%s' "${remaining_image:-}" ;;
     'system status --format json') exit 64 ;;
     'system status')
@@ -100,12 +106,18 @@ remaining_container="$(printf '%s\n' buildkit other-container)" remaining_image=
 grep -Fq 'other containers or images remain' "$test_dir/result"
 grep -Fxq 'other' "$test_dir/result"
 grep -Fxq '  container builder delete' "$test_dir/result"
+if grep -Fq 'container builder stop' "$test_dir/result"; then exit 1; fi
 grep -Fxq '  container stop other-container' "$test_dir/result"
 grep -Fxq '  container delete other-container' "$test_dir/result"
 grep -Fxq '  container image delete other' "$test_dir/result"
 grep -Fxq 'run: container list --all --quiet' "$test_dir/commands"
 grep -Fxq 'run: container image list --quiet' "$test_dir/commands"
 if grep -Eq '^run: container (builder|stop|delete|image delete)' "$test_dir/commands"; then exit 1; fi
+
+remaining_container=buildkit running_container=buildkit uninstall container 0 > "$test_dir/result" 2> "$test_dir/commands"
+grep -Fxq '  container builder stop' "$test_dir/result"
+grep -Fxq '  container builder delete' "$test_dir/result"
+if grep -Fq 'run: container builder' "$test_dir/commands"; then exit 1; fi
 
 if selected_engine='Docker Desktop|remote' uninstall docker 0 > "$test_dir/result" 2>&1; then exit 1; fi
 grep -Fq 'could not be matched to the local Docker Desktop socket' "$test_dir/result"
@@ -139,18 +151,27 @@ if [ "${pkg_uninstall_incomplete:-0}" = 0 ]; then
     rmdir "$pkg_data_dir"
 fi
 SH
+cat > "$test_dir/defaults" <<'SH'
+#!/bin/sh
+case "$*" in
+    'read com.apple.container.defaults') test -f "$HOME/apple-defaults" ;;
+    'delete com.apple.container.defaults') rm "$HOME/apple-defaults" ;;
+    *) exit 90 ;;
+esac
+SH
 cp "$test_dir/container" "$test_dir/pkg/bin/container"
-chmod +x "$test_dir/pkgutil" "$test_dir/pkg/bin/uninstall-container.sh"
+chmod +x "$test_dir/pkgutil" "$test_dir/defaults" "$test_dir/pkg/bin/uninstall-container.sh"
 touch "$test_dir/pkg/receipt"
 
 uninstall_pkg() (
     cd "$test_dir"
-    allow_pkg_removal=1 HOME="$test_dir" PATH="$test_dir:$PATH" sh ./scripts/uninstall-runtime.sh container 0
+    allow_pkg_removal=1 HOME="$test_dir" XDG_CONFIG_HOME="$test_dir/xdg" PATH="$test_dir:$PATH" \
+        sh ./scripts/uninstall-runtime.sh container 0
 )
 
 mkdir "$test_dir/custom-data"
 if pkg_app_root="$test_dir/custom-data" uninstall_pkg > "$test_dir/result" 2>&1; then exit 1; fi
-grep -Fq 'only delete data in the default application directory' "$test_dir/result"
+grep -Fq 'custom or unverifiable data directory' "$test_dir/result"
 test ! -f "$test_dir/pkg/stopped"
 test -f "$pkg_data_dir/user-data"
 
@@ -163,3 +184,24 @@ test ! -f "$test_dir/pkg/receipt"
 test ! -x "$test_dir/pkg/bin/container"
 test ! -e "$pkg_data_dir"
 echo 'Runtime uninstall uses the official .pkg uninstaller and verifies package and user data removal.'
+
+rm "$test_dir/pkg/stopped"
+cp "$test_dir/container" "$test_dir/pkg/bin/container"
+mkdir -p "$pkg_data_dir/content" "$pkg_data_dir/kernels" "$test_dir/.config/container" "$test_dir/xdg/container"
+touch "$pkg_data_dir/content/builder-image" "$pkg_data_dir/kernels/default.kernel-arm64" \
+    "$test_dir/.config/container/config.toml" "$test_dir/xdg/container/config.toml" "$test_dir/apple-defaults"
+apple_brew=1 remaining_image=shared uninstall_pkg > "$test_dir/result" 2>&1
+grep -Fq 'other containers or images remain' "$test_dir/result"
+test -f "$pkg_data_dir/content/builder-image"
+test ! -f "$test_dir/pkg/stopped"
+if apple_brew=1 pkg_app_root="$test_dir/custom-data" uninstall_pkg > "$test_dir/result" 2>&1; then exit 1; fi
+grep -Fq 'custom or unverifiable data directory' "$test_dir/result"
+test ! -f "$test_dir/pkg/stopped"
+
+apple_brew=1 uninstall_pkg
+test ! -x "$test_dir/pkg/bin/container"
+test ! -e "$pkg_data_dir"
+test ! -e "$test_dir/.config/container/config.toml"
+test ! -e "$test_dir/xdg/container/config.toml"
+test ! -e "$test_dir/apple-defaults"
+echo 'Homebrew uninstall removes Apple container data and settings after verifying the inventory.'

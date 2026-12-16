@@ -99,10 +99,12 @@ For a Docker builder managed by Buildx, use `docker buildx ls` to find the
 builder and `docker buildx rm BUILDER` to remove its registration and container.
 
 On macOS, with an empty engine, Apple container mode removes the legacy engine
-LaunchAgent, stops the engine, and uninstalls the running installation. For Homebrew, it
-also unregisters the login service. For the official `.pkg`, it runs Apple's
-uninstaller with `-d` to delete the default Apple container data directory and
-user settings. An engine using a custom data directory requires manual cleanup.
+LaunchAgent, stops the engine, and uninstalls the running installation. Both
+Homebrew and official `.pkg` uninstalls delete the default Apple container data
+directory, including service images, BuildKit caches, kernels, and volumes, and
+remove user settings. For Homebrew, `make uninstall` also unregisters the login
+service. For the official `.pkg`, it calls Apple's uninstaller with `-d`.
+An engine using a custom data directory requires manual cleanup.
 Docker mode disables Docker Desktop login startup and removes its cask when the
 selected engine is the local Homebrew-installed Docker Desktop. The cask
 uninstall preserves Docker Desktop's local data files and shared Docker CLI
@@ -169,9 +171,10 @@ macOS 26 or later.
 
 ### Setup and login startup
 
-`make install` checks TCP and UDP port 53 before setting up Apple container.
-If another DNS process such as Clash is listening on that port, move its
-listener to another port or disable the listener before retrying.
+`make install` checks for TCP and UDP conflicts on port 53 (vmnet DNS) and
+on the API server's IPv4 loopback ports 1053 and 2053. If another process
+such as Clash occupies one of those ports, move or disable that listener
+before retrying.
 
 It then checks for an existing `container` CLI and uses Homebrew if it
 needs to install one. For Homebrew installations, it ensures the engine is

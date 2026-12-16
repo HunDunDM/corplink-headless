@@ -68,6 +68,22 @@ disable_desktop_autostart() {
     done
 }
 
+remove_apple_user_settings() {
+    config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+    case "$config_home" in
+        /*) ;;
+        *) config_home="$HOME/.config" ;;
+    esac
+    for config_file in "$HOME/.config/container/config.toml" "$config_home/container/config.toml"; do
+        if [ -f "$config_file" ] || [ -L "$config_file" ]; then
+            run_runtime rm -f "$config_file"
+        fi
+    done
+    if run_runtime defaults read com.apple.container.defaults >/dev/null 2>&1; then
+        run_runtime defaults delete com.apple.container.defaults
+    fi
+}
+
 case "$1" in
     container)
         if ! containers="$(run_runtime container list --all --quiet)" || ! images="$(run_runtime container image list --quiet)"; then
@@ -83,7 +99,14 @@ case "$1" in
                     case "$id" in
                         '') continue ;;
                         buildkit)
-                            printf '  container builder stop  # if running\n  container builder delete\n'
+                            if running="$(run_runtime container list --quiet)"; then
+                                if printf '%s\n' "$running" | grep -Fxq buildkit; then
+                                    printf '  container builder stop\n'
+                                fi
+                            else
+                                echo 'Could not check whether BuildKit is running.' >&2
+                            fi
+                            printf '  container builder delete\n'
                             ;;
                         *)
                             printf '  '
@@ -144,19 +167,16 @@ EOF
             echo 'Kept Apple container installed because the running engine could not be matched to Homebrew or the official .pkg.' >&2
             exit 1
         fi
-        if [ "$installation" = pkg ]; then
-            if [ "$status_format" = json ]; then
-                app_root="$(printf '%s\n' "$engine_status" | /usr/bin/plutil -extract paths.appRoot raw -expect string -o - - 2>/dev/null)" ||
-                    app_root="$(printf '%s\n' "$engine_status" | /usr/bin/plutil -extract appRoot raw -expect string -o - -)"
-            else
-                app_root="$(printf '%s\n' "$engine_status" | sed -n 's/^application data root: //p')"
-            fi
-            # The vendor uninstaller always deletes this path, regardless of the daemon's app root.
-            pkg_data_root="$HOME/Library/Application Support/com.apple.container"
-            if [ -L "$pkg_data_root" ] || ! [ "$app_root" -ef "$pkg_data_root" ]; then
-                echo 'Kept Apple container installed because the .pkg uninstaller can only delete data in the default application directory.' >&2
-                exit 1
-            fi
+        if [ "$status_format" = json ]; then
+            app_root="$(printf '%s\n' "$engine_status" | /usr/bin/plutil -extract paths.appRoot raw -expect string -o - - 2>/dev/null)" ||
+                app_root="$(printf '%s\n' "$engine_status" | /usr/bin/plutil -extract appRoot raw -expect string -o - -)"
+        else
+            app_root="$(printf '%s\n' "$engine_status" | sed -n 's/^application data root: //p')"
+        fi
+        data_root="$HOME/Library/Application Support/com.apple.container"
+        if [ -L "$data_root" ] || [ ! -d "$data_root" ] || ! [ "$app_root" -ef "$data_root" ]; then
+            echo 'Kept Apple container installed because the running engine uses a custom or unverifiable data directory.' >&2
+            exit 1
         fi
         # The regular container listing omits resources managed by these plugins.
         if [ -d "$install_root/libexec/container/plugins/machine-apiserver" ]; then
@@ -196,16 +216,23 @@ EOF
             exit 1
         fi
         case "$installation" in
-            brew) run_runtime brew uninstall --formula container ;;
+            brew)
+                run_runtime brew uninstall --formula container
+                run_runtime rm -rf "$data_root"
+                ;;
             pkg)
                 run_runtime "$pkg_uninstaller" -d
-                if run_runtime pkgutil --pkg-info "$pkg_receipt" >/dev/null 2>&1 || [ -x "$pkg_root/bin/container" ] ||
-                    [ -e "$pkg_data_root" ] || [ -L "$pkg_data_root" ]; then
+                if run_runtime pkgutil --pkg-info "$pkg_receipt" >/dev/null 2>&1 || [ -x "$pkg_root/bin/container" ]; then
                     echo 'Apple container .pkg uninstall is incomplete. Check the uninstaller output and administrator permissions.' >&2
                     exit 1
                 fi
                 ;;
         esac
+        if [ -e "$data_root" ] || [ -L "$data_root" ]; then
+            echo 'Apple container data cleanup is incomplete. Check permissions on the default application directory.' >&2
+            exit 1
+        fi
+        remove_apple_user_settings
         ;;
     docker)
         set -- docker

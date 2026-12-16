@@ -17,14 +17,17 @@ case "$*" in
         if [ "${socket_case:-}" = error ]; then exit 1; fi
         echo 'tcp6 0 0 *.53 *.* LISTEN 0 0 1 1 mDNSResponder:41'
         echo 'tcp4 0 0 127.0.0.1.51000 198.18.1.2.53 ESTABLISHED 0 0 1 1 client:42'
-        if [ "${socket_case:-}" = tcp ]; then
-            echo 'tcp4 0 0 127.0.0.1.53 *.* LISTEN 0 0 1 1 mihomo:43'
+        echo 'tcp6 0 0 *.1053 *.* LISTEN 0 0 1 1 other:45'
+        echo 'tcp4 0 0 192.0.2.2.2053 *.* LISTEN 0 0 1 1 other:45'
+        if [ "${collision_protocol:-}" = tcp ]; then
+            echo "tcp4 0 0 127.0.0.1.$collision_port *.* LISTEN 0 0 1 1 mihomo:43"
         fi
         ;;
     '-anv -p udp')
         echo 'udp6 0 0 *.53 *.* 0 0 1 1 mDNSResponder:41'
-        if [ "${socket_case:-}" = udp ]; then
-            echo 'udp4 0 0 127.0.0.1.53 *.* 0 0 1 1 dnsmasq:44'
+        echo 'udp4 0 0 127.0.0.1.2053 *.* 0 0 1 1 container-apiser:44'
+        if [ "${collision_protocol:-}" = udp ]; then
+            echo "udp46 0 0 *.$collision_port *.* 0 0 1 1 dnsmasq:46"
         fi
         ;;
     *) exit 90 ;;
@@ -49,11 +52,13 @@ install() {
 
 : > "$test_dir/calls"
 for protocol in tcp udp; do
-    if socket_case="$protocol" install > "$test_dir/result" 2>&1; then exit 1; fi
-    grep -Fq '127.0.0.1.53' "$test_dir/result"
+    for port in 53 1053 2053; do
+        if collision_protocol="$protocol" collision_port="$port" install > "$test_dir/result" 2>&1; then exit 1; fi
+        grep -Fq ".$port " "$test_dir/result"
+    done
 done
 if socket_case=error install > "$test_dir/result" 2>&1; then exit 1; fi
-grep -Fq 'Could not check local TCP and UDP port 53' "$test_dir/result"
+grep -Fq 'Could not check local TCP and UDP ports 53, 1053, and 2053' "$test_dir/result"
 [ ! -s "$test_dir/calls" ]
 
 install > "$test_dir/result"
