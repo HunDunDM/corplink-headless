@@ -21,7 +21,10 @@ print_runtime_command() (
 )
 
 log_runtime_command() {
-    print_runtime_command "$@" >&3
+    {
+        printf 'run: '
+        print_runtime_command "$@"
+    } >&3
 }
 
 run_runtime() {

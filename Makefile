@@ -90,13 +90,13 @@ stop:
 
 # Watch login progress and the QR code.
 logs:
-	$(runtime) exec -it "$(container_name)" less -rf +F /var/log/corplink-headless/stdout.log
+	@$(runtime_command); run_runtime $(runtime) exec -it "$(container_name)" less -rf +F /var/log/corplink-headless/stdout.log
 
 status:
-	$(runtime) exec "$(container_name)" supervisorctl status
+	@$(runtime_command); run_runtime $(runtime) exec "$(container_name)" supervisorctl status
 
 shell:
-	$(runtime) exec -it "$(container_name)" bash
+	@$(runtime_command); run_runtime $(runtime) exec -it "$(container_name)" bash
 
 destroy:
 	@$(local_resources) destroy $(resource_args)

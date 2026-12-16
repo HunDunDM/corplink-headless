@@ -103,9 +103,9 @@ grep -Fxq '  container builder delete' "$test_dir/result"
 grep -Fxq '  container stop other-container' "$test_dir/result"
 grep -Fxq '  container delete other-container' "$test_dir/result"
 grep -Fxq '  container image delete other' "$test_dir/result"
-grep -Fxq 'container list --all --quiet' "$test_dir/commands"
-grep -Fxq 'container image list --quiet' "$test_dir/commands"
-if grep -Eq '^container (builder|stop|delete|image delete)' "$test_dir/commands"; then exit 1; fi
+grep -Fxq 'run: container list --all --quiet' "$test_dir/commands"
+grep -Fxq 'run: container image list --quiet' "$test_dir/commands"
+if grep -Eq '^run: container (builder|stop|delete|image delete)' "$test_dir/commands"; then exit 1; fi
 
 if selected_engine='Docker Desktop|remote' uninstall docker 0 > "$test_dir/result" 2>&1; then exit 1; fi
 grep -Fq 'could not be matched to the local Docker Desktop socket' "$test_dir/result"
