@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 
+. "$(dirname "$0")/runtime-command.sh"
+
 require_brew() {
     if ! command -v brew >/dev/null 2>&1; then
         echo 'Homebrew is required. Install it from https://brew.sh/ and run make install again.' >&2
@@ -23,11 +25,11 @@ docker_provider_installed() {
 
     if command -v brew >/dev/null 2>&1; then
         for cask in docker-desktop orbstack rancher; do
-            if brew list --cask "$cask" >/dev/null 2>&1; then
+            if run_runtime brew list --cask "$cask" >/dev/null 2>&1; then
                 return 0
             fi
         done
-        if brew list --formula colima >/dev/null 2>&1; then
+        if run_runtime brew list --formula colima >/dev/null 2>&1; then
             return 0
         fi
     fi
@@ -39,7 +41,7 @@ docker_desktop_startup_hint() {
 }
 
 check_apple_dns_port() {
-    if ! tcp_sockets="$(netstat -anv -p tcp)" || ! udp_sockets="$(netstat -anv -p udp)"; then
+    if ! tcp_sockets="$(run_runtime netstat -anv -p tcp)" || ! udp_sockets="$(run_runtime netstat -anv -p udp)"; then
         echo 'Could not check local TCP and UDP port 53 for Apple container.' >&2
         return 1
     fi
@@ -60,7 +62,7 @@ check_apple_dns_port() {
 }
 
 apple_container_service_status() {
-    service_info="$(brew services info container --json)" || return 1
+    service_info="$(run_runtime brew services info container --json)" || return 1
     registered="$(printf '%s\n' "$service_info" | /usr/bin/plutil -extract 0.registered raw -expect bool -o - -)" || return 1
     loaded="$(printf '%s\n' "$service_info" | /usr/bin/plutil -extract 0.loaded raw -expect bool -o - -)" || return 1
     service_file="$(printf '%s\n' "$service_info" | /usr/bin/plutil -extract 0.file raw -expect string -o - -)" || return 1
@@ -74,25 +76,25 @@ apple_container_service_status() {
 
     case "$registered:$loaded" in
         true:true)
-            if engine_status="$(container system status --format json 2>/dev/null)"; then
+            if engine_status="$(run_runtime container system status --format json 2>/dev/null)"; then
                 printf '%s\n' "$engine_status"
                 return 0
             fi
             starting="$(printf '%s\n' "$service_info" | /usr/bin/plutil -extract 0.running raw -expect bool -o - -)" || return 1
             if [ "$starting" = false ]; then
-                brew services restart container >&2 || return 1
+                run_runtime brew services restart container >&2 || return 1
             fi
             ;;
         false:true)
             # Convert a transient `brew services run` job to a login service.
-            brew services stop container >&2 || return 1
-            brew services start container >&2 || return 1
+            run_runtime brew services stop container >&2 || return 1
+            run_runtime brew services start container >&2 || return 1
             ;;
-        *) brew services start container >&2 || return 1 ;;
+        *) run_runtime brew services start container >&2 || return 1 ;;
     esac
 
     for attempt in 1 2 3 4 5; do
-        if engine_status="$(container system status --format json 2>/dev/null)"; then
+        if engine_status="$(run_runtime container system status --format json 2>/dev/null)"; then
             printf '%s\n' "$engine_status"
             return 0
         fi
@@ -105,7 +107,7 @@ apple_container_service_status() {
 case "$1:$(uname -s)" in
     docker:Darwin)
         if command -v docker >/dev/null 2>&1; then
-            if ! engine_os="$(docker info --format '{{with .OperatingSystem}}{{.}}{{end}}' 2>/dev/null)" || [ -z "$engine_os" ]; then
+            if ! engine_os="$(run_runtime docker info --format '{{with .OperatingSystem}}{{.}}{{end}}' 2>/dev/null)" || [ -z "$engine_os" ]; then
                 echo 'Docker CLI is installed, but docker info did not return engine information.' >&2
                 echo 'Start your existing engine, or install Docker Desktop manually with brew install --cask docker-desktop.' >&2
                 docker_desktop_startup_hint >&2
@@ -127,7 +129,7 @@ case "$1:$(uname -s)" in
         fi
 
         require_brew
-        brew install --cask docker-desktop
+        run_runtime brew install --cask docker-desktop
         echo 'Open Docker Desktop and complete any first-run setup.'
         if ! command -v docker >/dev/null 2>&1; then
             echo 'Docker CLI is missing from PATH. Check the CLI tools location in Docker Desktop Settings > Advanced, then open a new terminal.' >&2
@@ -140,28 +142,28 @@ case "$1:$(uname -s)" in
             exit 1
         fi
         echo 'Docker CLI is already installed.'
-        if ! docker info >/dev/null 2>&1; then
+        if ! run_runtime docker info >/dev/null 2>&1; then
             echo 'Start the Docker engine and ensure the Docker CLI can connect to it.' >&2
             exit 1
         fi
         ;;
     container:Darwin)
         check_apple_dns_port
-        if command -v brew >/dev/null 2>&1 && brew list --formula container >/dev/null 2>&1; then
+        if command -v brew >/dev/null 2>&1 && run_runtime brew list --formula container >/dev/null 2>&1; then
             echo 'Apple container is already installed through Homebrew.'
         elif command -v container >/dev/null 2>&1 || [ -x /usr/local/bin/container ]; then
             echo 'Found an existing Apple container installation. See README.md for switching to Homebrew and enabling login startup.'
             exit 0
         else
             require_brew
-            brew install --formula container
+            run_runtime brew install --formula container
         fi
 
         if ! container_cli="$(command -v container)"; then
             echo 'The container CLI is missing from PATH. Add the Homebrew bin directory to your PATH and run make install again.' >&2
             exit 1
         fi
-        brew_container="$(brew --prefix container)/bin/container"
+        brew_container="$(run_runtime brew --prefix container)/bin/container"
         if ! [ "$container_cli" -ef "$brew_container" ]; then
             echo 'The container on PATH differs from the Homebrew CLI. Update PATH or finish the .pkg migration before enabling login startup.' >&2
             exit 1
@@ -177,7 +179,7 @@ case "$1:$(uname -s)" in
         esac
         # Apple stores the default ARM64 kernel as a link in the engine data directory.
         if [ ! -f "$app_root/kernels/default.kernel-arm64" ]; then
-            container system kernel set --recommended --force
+            run_runtime container system kernel set --recommended --force
         fi
         sh ./scripts/apple-launch-agent.sh runtime-remove
         ;;

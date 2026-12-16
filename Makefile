@@ -28,7 +28,7 @@ container_args = --name "$(container_name)" $(run_args) $(publish) \
 ifeq ($(runtime),docker)
 container_name := $(CONTAINER_NAME)
 run_args := --hostname "$(DEVICE_HOSTNAME)" --restart=always --device /dev/net/tun --cap-add NET_ADMIN --shm-size 512m
-ensure_runtime = docker info >/dev/null 2>&1 || { echo 'A Docker CLI and a running Docker engine are required.' >&2; exit 1; }
+ensure_runtime = run_runtime docker info >/dev/null 2>&1 || { echo 'A Docker CLI and a running Docker engine are required.' >&2; exit 1; }
 build_cmd := docker build
 else ifeq ($(runtime),container)
 # Apple container derives the guest hostname from the first label of its ID.
@@ -39,7 +39,7 @@ container_name := $(DEVICE_HOSTNAME).$(CONTAINER_NAME)
 # NET_RAW is not a default capability here; startup.sh's iptables NAT rule needs it.
 run_args := --cap-add NET_ADMIN --cap-add NET_RAW
 ensure_runtime = command -v container >/dev/null 2>&1 || { echo 'Apple container is required. See Apple container on macOS in README.md for Homebrew setup.' >&2; exit 1; }; \
-	container system status >/dev/null 2>&1 || { echo 'Apple container services are unavailable. Run brew services restart container and try again.' >&2; exit 1; }
+	run_runtime container system status >/dev/null 2>&1 || { echo 'Apple container services are unavailable. Run brew services restart container and try again.' >&2; exit 1; }
 build_cmd := container build --arch arm64
 else
 $(error RUNTIME must be auto, docker, or container)
@@ -47,46 +47,46 @@ endif
 
 .PHONY: install build test check-config start stop logs status shell destroy uninstall
 
-build_image = $(build_cmd) --build-arg GOPROXY="$$build_goproxy" --label "$(managed_label)" \
+build_image = run_runtime $(build_cmd) --build-arg GOPROXY="$$build_goproxy" --label "$(managed_label)" \
 	--label "$(resource_label_prefix).image-ref=$(IMAGE)" -t "$(IMAGE)" .
+runtime_command := . ./scripts/runtime-command.sh
 local_resources := sh ./scripts/local-resources.sh
 resource_args = "$(runtime)" "$(container_name)" "$(managed_label)" "$(IMAGE)"
 
 build:
-	$(ensure_runtime)
-	$(build_image)
+	@$(runtime_command); $(ensure_runtime)
+	@$(runtime_command); $(build_image)
 
 install:
-	sh ./scripts/install-runtime.sh "$(runtime)"
+	@sh ./scripts/install-runtime.sh "$(runtime)"
 
 test:
-	set -e; \
+	@set -e; $(runtime_command); \
 	for test_script in $(wildcard tests/*.sh); do \
-		printf 'Running %s\n' "$$test_script"; \
-		bash "$$test_script"; \
+		run_runtime bash "$$test_script"; \
 	done
 
 check-config:
-	if [ ! -f config.env ]; then \
-		cp -n config.env.example config.env || exit 1; \
+	@$(runtime_command); if [ ! -f config.env ]; then \
+		run_runtime cp -n config.env.example config.env || exit 1; \
 		echo 'Created config.env from config.env.example. Set COMPANY_CODE in config.env and run make start again.' >&2; \
 		exit 1; \
 	fi
-	if [ "$(origin COMPANY_CODE)" != file ] || [ -z "$$company_code" ] || [ "$$company_code" = example ]; then \
+	@if [ "$(origin COMPANY_CODE)" != file ] || [ -z "$$company_code" ] || [ "$$company_code" = example ]; then \
 		echo 'Set COMPANY_CODE in config.env to your company code.' >&2; \
 		exit 1; \
 	fi
 
 # Create a container or start the existing one with its login state.
 start: check-config
-	$(ensure_runtime)
-	if ! $(runtime) image inspect "$(IMAGE)" >/dev/null 2>&1; then \
+	@$(runtime_command); $(ensure_runtime)
+	@$(runtime_command); if ! run_runtime $(runtime) image inspect "$(IMAGE)" >/dev/null 2>&1; then \
 		$(build_image); \
 	fi
-	$(local_resources) start $(resource_args) $(container_args)
+	@$(local_resources) start $(resource_args) $(container_args)
 
 stop:
-	$(local_resources) stop $(resource_args)
+	@$(local_resources) stop $(resource_args)
 
 # Watch login progress and the QR code.
 logs:
@@ -99,7 +99,7 @@ shell:
 	$(runtime) exec -it "$(container_name)" bash
 
 destroy:
-	$(local_resources) destroy $(resource_args)
+	@$(local_resources) destroy $(resource_args)
 
 uninstall:
-	$(local_resources) uninstall $(resource_args)
+	@$(local_resources) uninstall $(resource_args)

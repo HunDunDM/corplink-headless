@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 
+. "$(dirname "$0")/runtime-command.sh"
+
 action=$1
 runtime=$2
 name=$3
@@ -40,11 +42,11 @@ normalized_image_ref() {
 }
 
 docker_containers() {
-    docker container ls --all --filter "label=$managed_label" --format '{{.ID}} {{.Names}}' --no-trunc
+    run_runtime docker container ls --all --filter "label=$managed_label" --format '{{.ID}} {{.Names}}' --no-trunc
 }
 
 apple_containers() {
-    container list --all --quiet
+    run_runtime container list --all --quiet
 }
 
 start_mismatch() {
@@ -64,20 +66,20 @@ check_proxy_binding() {
 }
 
 check_docker_container() {
-    old_image="$(docker container inspect --format '{{.Image}}' "$1")"
-    new_image="$(docker image inspect --format '{{.Id}}' "$configured_image")"
+    old_image="$(run_runtime docker container inspect --format '{{.Image}}' "$1")"
+    new_image="$(run_runtime docker image inspect --format '{{.Id}}' "$configured_image")"
     [ "$old_image" = "$new_image" ] || start_mismatch 'image' 'IMAGE and whether make build replaced its local image'
-    old_hostname="$(docker container inspect --format '{{.Config.Hostname}}' "$1")"
+    old_hostname="$(run_runtime docker container inspect --format '{{.Config.Hostname}}' "$1")"
     [ "$old_hostname" = "$DEVICE_HOSTNAME" ] || start_mismatch 'device hostname' 'the DEVICE_HOSTNAME setting'
-    old_env="$(docker container inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$1")"
+    old_env="$(run_runtime docker container inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$1")"
     printf '%s\n' "$old_env" | grep -Fxq -- "COMPANY_CODE=$company_code" || start_mismatch 'company code' 'COMPANY_CODE in config.env'
-    binding="$(docker container inspect --format '{{range index .HostConfig.PortBindings "8888/tcp"}}{{.HostIp}}|{{println .HostPort}}{{end}}' "$1")"
+    binding="$(run_runtime docker container inspect --format '{{range index .HostConfig.PortBindings "8888/tcp"}}{{.HostIp}}|{{println .HostPort}}{{end}}' "$1")"
     check_proxy_binding "${binding%%|*}" "${binding#*|}"
 }
 
 check_apple_container() {
     old_image="$(apple_value "$1" 0.configuration.image.descriptor.digest)"
-    image_details="$(container image inspect "$configured_image")"
+    image_details="$(run_runtime container image inspect "$configured_image")"
     new_image="$(apple_value "$image_details" 0.configuration.descriptor.digest)"
     [ "$old_image" = "$new_image" ] || start_mismatch 'image' 'IMAGE and whether make build replaced its local image'
     old_env="$(apple_xml "$1" 0.configuration.initProcess.environment)"
@@ -103,27 +105,28 @@ case "$action:$runtime" in
         id="$(printf '%s\n' "$all" | awk -v name="$name" '$2 == name { print $1 }')"
         if [ -n "$id" ]; then
             check_docker_container "$id"
-            docker start "$id"
-            docker update --restart=always "$id" >/dev/null
+            run_runtime docker start "$id"
+            run_runtime docker update --restart=always "$id" >/dev/null
             exit
         fi
-        if docker container inspect "$name" >/dev/null 2>&1; then
+        if run_runtime docker container inspect "$name" >/dev/null 2>&1; then
             echo "Container $name exists outside this project's management. Choose another CONTAINER_NAME or rename the existing container manually." >&2
             exit 1
         fi
+        log_runtime_command docker run --pull=never -d "$@"
         exec docker run --pull=never -d "$@"
         ;;
     start:container)
         all="$(apple_containers)"
         if printf '%s\n' "$all" | grep -Fxq -- "$name"; then
-            details="$(container inspect "$name")"
+            details="$(run_runtime container inspect "$name")"
             if ! apple_managed "$details" 0.configuration.labels; then
                 echo "Container $name is outside this project's management." >&2
                 exit 1
             fi
             check_apple_container "$details"
         else
-            container create "$@"
+            run_runtime container create "$@"
         fi
         exec sh ./scripts/apple-launch-agent.sh proxy-enable "$name" "$managed_label"
         ;;
@@ -151,22 +154,22 @@ cleanup_apple_containers() {
         echo 'Apple container CLI is unavailable. Skipping resource cleanup and engine uninstall.'
         exit "$login_cleanup_status"
     fi
-    if ! container system status >/dev/null 2>&1; then
+    if ! run_runtime container system status >/dev/null 2>&1; then
         echo 'Apple container services are unavailable. Start your Apple container engine and retry resource cleanup.' >&2
         exit 1
     fi
     all="$(apple_containers)"
-    running="$(container list --quiet)"
+    running="$(run_runtime container list --quiet)"
     while IFS= read -r id; do
         [ -n "$id" ] || continue
         [ "$action" = uninstall ] || [ "$id" = "$name" ] || continue
-        details="$(container inspect "$id")"
+        details="$(run_runtime container inspect "$id")"
         apple_managed "$details" 0.configuration.labels || continue
         if printf '%s\n' "$running" | grep -Fxq -- "$id"; then
-            container stop "$id"
+            run_runtime container stop "$id"
         fi
         if [ "$action" != stop ]; then
-            container delete "$id"
+            run_runtime container delete "$id"
         fi
     done <<EOF
 $all
@@ -179,14 +182,14 @@ cleanup_docker_containers() {
         [ -n "$id" ] || continue
         [ "$action" = uninstall ] || [ "$actual_name" = "$name" ] || continue
         if [ "$action" = stop ]; then
-            docker update --restart=no "$id" >/dev/null
+            run_runtime docker update --restart=no "$id" >/dev/null
         fi
-        is_running="$(docker container inspect --format '{{.State.Running}}' "$id")"
+        is_running="$(run_runtime docker container inspect --format '{{.State.Running}}' "$id")"
         if [ "$is_running" = true ]; then
-            docker stop "$id"
+            run_runtime docker stop "$id"
         fi
         if [ "$action" != stop ]; then
-            docker rm "$id"
+            run_runtime docker rm "$id"
         fi
     done <<EOF
 $all
@@ -195,11 +198,11 @@ EOF
 
 cleanup_docker_images() {
     removal_failed=0
-    images="$(docker image ls --all --no-trunc --filter "label=$managed_label" \
+    images="$(run_runtime docker image ls --all --no-trunc --filter "label=$managed_label" \
         --format '{{if eq .Tag "<none>"}}{{.ID}}{{else}}{{.Repository}}:{{.Tag}}{{end}}')" || return 1
     while IFS= read -r image; do
         [ -n "$image" ] || continue
-        details="$(docker image inspect --format "{{.Id}}|{{index .Config.Labels \"$managed_key\"}}|{{index .Config.Labels \"$image_ref_key\"}}" "$image")" || return 1
+        details="$(run_runtime docker image inspect --format "{{.Id}}|{{index .Config.Labels \"$managed_key\"}}|{{index .Config.Labels \"$image_ref_key\"}}" "$image")" || return 1
         image_id=${details%%|*}
         labels=${details#*|}
         [ "${labels%%|*}" = true ] || continue
@@ -208,12 +211,12 @@ cleanup_docker_images() {
         if [ "$image" != "$image_id" ] && [ "$(normalized_image_ref "$image")" != "$(normalized_image_ref "${build_ref:-$configured_image}")" ]; then
             continue
         fi
-        dependent="$(docker container ls --all --quiet --filter "ancestor=$image_id")" || return 1
+        dependent="$(run_runtime docker container ls --all --quiet --filter "ancestor=$image_id")" || return 1
         if [ -n "$dependent" ]; then
             echo "Image $image is in use by another container." >&2
             removal_failed=1
         else
-            docker image rm --no-prune "$image" || removal_failed=1
+            run_runtime docker image rm --no-prune "$image" || removal_failed=1
         fi
     done <<EOF
 $images
@@ -223,11 +226,11 @@ EOF
 
 cleanup_apple_images() {
     removal_failed=0
-    images="$(container image list --format json)" || return 1
+    images="$(run_runtime container image list --format json)" || return 1
     remaining="$(apple_containers)" || return 1
     referenced_digests="$(while IFS= read -r id; do
         [ -n "$id" ] || continue
-        details="$(container inspect "$id")" || exit 1
+        details="$(run_runtime container inspect "$id")" || exit 1
         apple_value "$details" 0.configuration.image.descriptor.digest || exit 1
     done <<EOF
 $remaining
@@ -247,7 +250,7 @@ EOF
                     echo "Image $image is in use by another container." >&2
                     removal_failed=1
                 else
-                    container image delete "$image" || removal_failed=1
+                    run_runtime container image delete "$image" || removal_failed=1
                 fi
                 break
             fi
@@ -282,7 +285,7 @@ case "$runtime" in
     container) cleanup_apple_images || cleanup_status=1 ;;
 esac
 
-if [ "$action" = uninstall ] && [ "$(uname -s)" = Darwin ]; then
+if [ "$action" = uninstall ] && { [ "$runtime" = docker ] || [ "$(uname -s)" = Darwin ]; }; then
     sh ./scripts/uninstall-runtime.sh "$runtime" "$cleanup_status" || exit 1
 fi
 exit "$cleanup_status"

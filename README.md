@@ -85,13 +85,18 @@ after successfully starting the container.
 With Apple container, `make stop` removes the proxy LaunchAgent even if the
 container has already been deleted. `make uninstall` removes this project's
 containers and images in the selected runtime, plus the project's proxy
-LaunchAgents in Apple container mode. On macOS it then checks the engine for
-remaining containers and images. If any remain, it reports why the engine and
-its startup settings were kept. Run `make uninstall` while the selected engine
-is available so that it can verify the inventory.
+LaunchAgents in Apple container mode. It then lists any remaining containers
+and images, along with commands you can run to remove individual resources.
+Run only the commands for resources you no longer use, then rerun
+`make uninstall` while the selected engine is still available. The Apple
+BuildKit VM and base images are shared with other projects and are left for
+manual removal.
 
-With an empty engine, Apple container mode removes the legacy engine LaunchAgent,
-stops the engine, and uninstalls the running installation. For Homebrew, it
+For a Docker builder managed by Buildx, use `docker buildx ls` to find the
+builder and `docker buildx rm BUILDER` to remove its registration and container.
+
+On macOS, with an empty engine, Apple container mode removes the legacy engine
+LaunchAgent, stops the engine, and uninstalls the running installation. For Homebrew, it
 also unregisters the login service. For the official `.pkg`, it runs Apple's
 uninstaller with `-d` to delete the default Apple container data directory and
 user settings. An engine using a custom data directory requires manual cleanup.

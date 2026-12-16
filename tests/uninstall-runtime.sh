@@ -6,6 +6,11 @@ test_dir="$(mktemp -d "${TMPDIR:-/tmp}/corplink-uninstall-test.XXXXXX")"
 trap 'rm -rf "$test_dir"' EXIT
 mkdir "$test_dir/scripts"
 
+cat > "$test_dir/uname" <<'SH'
+#!/bin/sh
+printf '%s\n' "${test_platform:-Darwin}"
+SH
+
 cat > "$test_dir/brew" <<'SH'
 #!/bin/sh
 case "$*" in
@@ -21,23 +26,24 @@ set -eu
 if [ "$1" = --host ]; then
     [ "$2" = "unix://$HOME/.docker/run/docker.sock" ] || exit 90
     shift 2
-    case "$1 $2" in
-        'info --format') printf 'Docker Desktop|local\n' ;;
-        'container ls')
-            [ "$*" = 'container ls --all --quiet' ] || exit 90
-            if [ "${inventory_error:-0}" = 1 ]; then exit 1; fi
-            printf '%s' "${remaining_container:-}"
-            ;;
-        'image ls')
-            [ "$*" = 'image ls --all --quiet' ] || exit 90
-            printf '%s' "${remaining_image:-}"
-            ;;
-        *) exit 90 ;;
-    esac
-else
-    [ "$1 $2" = 'info --format' ] || exit 90
-    printf '%s\n' "${selected_engine:-Docker Desktop|local}"
+    if [ "$1 $2" = 'info --format' ]; then
+        printf 'Docker Desktop|local\n'
+        exit 0
+    fi
 fi
+case "$1 $2" in
+    'info --format') printf '%s\n' "${selected_engine:-Docker Desktop|local}" ;;
+    'container ls')
+        [ "$*" = 'container ls --all --format {{.Names}}' ] || exit 90
+        if [ "${inventory_error:-0}" = 1 ]; then exit 1; fi
+        printf '%s' "${remaining_container:-}"
+        ;;
+    'image ls')
+        [ "$3 $4 $5" = '--all --no-trunc --format' ] || exit 90
+        printf '%s' "${remaining_image:-}"
+        ;;
+    *) exit 90 ;;
+esac
 SH
 
 cat > "$test_dir/container" <<'SH'
@@ -68,19 +74,38 @@ cat > "$test_dir/osascript" <<'SH'
 echo 'Unexpected Docker Desktop login item removal' >&2
 exit 90
 SH
-chmod +x "$test_dir/brew" "$test_dir/docker" "$test_dir/container" "$test_dir/osascript"
+chmod +x "$test_dir/uname" "$test_dir/brew" "$test_dir/docker" "$test_dir/container" "$test_dir/osascript"
 
 uninstall() (
     cd "$test_dir"
     HOME="$test_dir" PATH="$test_dir:$PATH" sh "$repo_root/scripts/uninstall-runtime.sh" "$@"
 )
 
-remaining_container=stopped uninstall docker 0 > "$test_dir/result"
+remaining_container=stopped uninstall docker 0 > "$test_dir/result" 2> "$test_dir/commands"
 grep -Fq 'other containers or images remain' "$test_dir/result"
+grep -Fq 'container stop stopped' "$test_dir/result"
+grep -Fq 'container rm stopped' "$test_dir/result"
+if grep -Eq 'container (stop|rm) stopped' "$test_dir/commands"; then exit 1; fi
 remaining_image=dangling uninstall docker 0 > "$test_dir/result"
 grep -Fq 'other containers or images remain' "$test_dir/result"
-remaining_image=other uninstall container 0 > "$test_dir/result"
+grep -Fq 'image rm --no-prune dangling' "$test_dir/result"
+remaining_container=buildx_buildkit_shared0 uninstall docker 0 > "$test_dir/result"
+grep -Fq 'docker buildx rm BUILDER' "$test_dir/result"
+test_platform=Linux remaining_image='ubuntu:24.04' uninstall docker 0 > "$test_dir/result" 2> "$test_dir/commands"
+grep -Fxq '  docker image rm --no-prune ubuntu:24.04' "$test_dir/result"
+if grep -Fq 'brew' "$test_dir/commands"; then exit 1; fi
+selected_engine='OrbStack|other' remaining_image='alpine:latest' uninstall docker 0 > "$test_dir/result"
+grep -Fxq '  docker image rm --no-prune alpine:latest' "$test_dir/result"
+remaining_container="$(printf '%s\n' buildkit other-container)" remaining_image=other uninstall container 0 > "$test_dir/result" 2> "$test_dir/commands"
 grep -Fq 'other containers or images remain' "$test_dir/result"
+grep -Fxq 'other' "$test_dir/result"
+grep -Fxq '  container builder delete' "$test_dir/result"
+grep -Fxq '  container stop other-container' "$test_dir/result"
+grep -Fxq '  container delete other-container' "$test_dir/result"
+grep -Fxq '  container image delete other' "$test_dir/result"
+grep -Fxq 'container list --all --quiet' "$test_dir/commands"
+grep -Fxq 'container image list --quiet' "$test_dir/commands"
+if grep -Eq '^container (builder|stop|delete|image delete)' "$test_dir/commands"; then exit 1; fi
 
 if selected_engine='Docker Desktop|remote' uninstall docker 0 > "$test_dir/result" 2>&1; then exit 1; fi
 grep -Fq 'could not be matched to the local Docker Desktop socket' "$test_dir/result"
@@ -98,6 +123,7 @@ mkdir -p "$pkg_data_dir"
 touch "$pkg_data_dir/user-data"
 sed 's|^        pkg_root=/usr/local$|        pkg_root="$HOME/pkg"|' \
     "$repo_root/scripts/uninstall-runtime.sh" > "$test_dir/scripts/uninstall-runtime.sh"
+cp "$repo_root/scripts/runtime-command.sh" "$test_dir/scripts/runtime-command.sh"
 cat > "$test_dir/pkgutil" <<'SH'
 #!/bin/sh
 [ "$*" = '--pkg-info com.apple.container-installer' ] && [ -f "$HOME/pkg/receipt" ]

@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 
+. "$(dirname "$0")/runtime-command.sh"
+
 action=$1
 name=${2:-}
 managed_label=${3:-}
@@ -24,14 +26,14 @@ plist="$agents_dir/$label.plist"
 job="$domain/$label"
 
 unload_agent() {
-    if /bin/launchctl print "$job" >/dev/null 2>&1; then
-        /bin/launchctl bootout "$job"
+    if run_runtime /bin/launchctl print "$job" >/dev/null 2>&1; then
+        run_runtime /bin/launchctl bootout "$job"
     fi
 }
 
 if [ "$action" != proxy-enable ]; then
     unload_agent
-    rm -f "$plist"
+    run_runtime rm -f "$plist"
     exit
 fi
 
@@ -89,16 +91,16 @@ done'
     done
     /usr/bin/plutil -lint "$staged" >/dev/null
     unload_agent
-    mv "$staged" "$plist"
+    run_runtime mv "$staged" "$plist"
 fi
 
-if ! /bin/launchctl print "$job" >/dev/null 2>&1; then
-    /bin/launchctl bootstrap "$domain" "$plist"
+if ! run_runtime /bin/launchctl print "$job" >/dev/null 2>&1; then
+    run_runtime /bin/launchctl bootstrap "$domain" "$plist"
 fi
 
-/bin/launchctl kickstart "$job"
+run_runtime /bin/launchctl kickstart "$job"
 for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-    running="$(container list --quiet)"
+    running="$(run_runtime container list --quiet)"
     if printf '%s\n' "$running" | grep -Fxq -- "$name"; then
         exit 0
     fi
