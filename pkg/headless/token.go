@@ -22,7 +22,7 @@ func NewToken(rpcConf string) (Token, error) {
 		return Token{}, fmt.Errorf("failed to read token file: %w", err)
 	}
 	if len(token) != 32 {
-		return Token{}, fmt.Errorf("token file must be 32 bytes, got %d, %s", len(token), token)
+		return Token{}, fmt.Errorf("token file must be 32 bytes, got %d", len(token))
 	}
 	return Token{
 		CorplinkUser:  user.Username,

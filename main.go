@@ -19,7 +19,7 @@ var (
 	companyCode = flag.String("company-code", "", "Company code for using Corplink")
 	vpnServerID = flag.Int("vpn-server-id", -1, "VPN server ID")
 	vpnMode     = flag.String("vpn-mode", "split", "VPN server mode, split or full")
-	debug       = flag.Bool("debug", false, "Enable debug mode")
+	debug       = flag.Bool("debug", false, "Log gRPC methods, status codes, and durations")
 )
 
 func main() {
@@ -46,9 +46,6 @@ func main() {
 		token, err := headless.NewToken(*rpcConf)
 		if err != nil {
 			return err
-		}
-		if *debug {
-			log.Println("headless token:", token)
 		}
 		cli, err := headless.NewClient(headless.CorplinkServerAddr, *companyCode, *vpnServerID, vpnModePb, token, *debug)
 		if err != nil {
