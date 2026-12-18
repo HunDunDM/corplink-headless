@@ -40,8 +40,59 @@ valid_goproxy() {
     '
 }
 
-# Read plain assignments as data before Make sees the file. Keep comments and
-# other plain assignments when replacing the four guided settings.
+valid_bind() {
+    # The port mapping needs brackets around IPv6 literals.
+    printf '%s\n' "$1" | awk '
+        function ipv4(s, parts, i) {
+            if (split(s, parts, /[.]/) != 4) return 0
+            for (i = 1; i <= 4; i++)
+                if (parts[i] !~ /^(0|[1-9][0-9]*)$/ || parts[i] > 255) return 0
+            return 1
+        }
+        function groups(s, parts, n, i) {
+            if (s == "") return 0
+            n = split(s, parts, ":")
+            for (i = 1; i <= n; i++)
+                if (parts[i] !~ /^[[:xdigit:]]+$/ || length(parts[i]) > 4) return 99
+            return n
+        }
+        /^\[.*\]$/ {
+            ip = substr($0, 2, length($0)-2)
+            if (ip ~ /[.]/) {
+                tail = ip
+                sub(/^.*:/, "", tail)
+                if (!ipv4(tail)) exit 1
+                sub(/[^:]+$/, "0:0", ip)
+            }
+            n = split(ip, halves, "::")
+            ok = (n == 1 && groups(ip) == 8) ||
+                 (n == 2 && groups(halves[1]) + groups(halves[2]) < 8)
+            next
+        }
+        { ok = ipv4($0) }
+        END { if (NR != 1 || !ok) exit 1 }
+    '
+}
+
+check_optional() {
+    case "$1" in
+        PROXY_BIND) if valid_bind "$2"; then return; fi ;;
+        IMAGE)
+            case "$2" in
+                ''|[-.]*|*[!a-zA-Z0-9_./:@-]*) ;;
+                *) return 0 ;;
+            esac ;;
+        CONTAINER_NAME|DEVICE_HOSTNAME)
+            case "$2" in
+                ''|[_.-]*|*[!a-zA-Z0-9_.-]*) ;;
+                *) return 0 ;;
+            esac ;;
+    esac
+    echo "Invalid $1. Supply a non-empty value in the documented format or omit the setting." >&2
+    exit 1
+}
+
+# Preserve comments and validated optional settings when repairing guided values.
 config_fields() {
     awk -v mode="$1" -v code="$company_code" -v port="$proxy_port" \
         -v runtime="$runtime" -v proxy="$goproxy" '
@@ -56,7 +107,6 @@ config_fields() {
             else print "# Ignored invalid line: " $0 " [ignored]"
         }
         {
-            if ($0 ~ /\\[[:space:]]*$/) { invalid(); next }
             if ($0 ~ /^[[:space:]]*(#|$)/) {
                 if (mode == "write") print
                 next
@@ -69,14 +119,25 @@ config_fields() {
             sub(/^[^=]*=[ \t]*/, "", value)
             sub(/#.*/, "", value)
             sub(/[[:space:]]+$/, "", value)
+            if (value == "") {
+                print "Empty config.env setting: " key ". Set a value or remove the line." > "/dev/stderr"
+                exit 1
+            }
+            if (!(key in values)) {
+                if (key !~ /^(IMAGE|CONTAINER_NAME|DEVICE_HOSTNAME|PROXY_BIND)$/ || seen[key]++) {
+                    print "Unknown or duplicate config.env setting: " key > "/dev/stderr"
+                    exit 1
+                }
+                if (mode == "read") print key "=" value
+                else print
+                next
+            }
             if (value ~ /[$\\]/) { invalid(); next }
 
-            if (key in values) {
-                if (mode == "read") {
-                    if (seen[key]++) invalid()
-                    print key "=" value
-                } else if (!seen[key]++) print key "=" values[key]
-            } else if (mode == "write") print
+            if (mode == "read") {
+                if (seen[key]++) invalid()
+                print key "=" value
+            } else if (!seen[key]++) print key "=" values[key]
         }
         END {
             if (mode == "write") {
@@ -96,6 +157,28 @@ prompt() {
         exit 1
     fi
 }
+
+run_configured() {
+    shift 2
+    if [ "$#" -gt 0 ]; then exec "$@"; fi
+    exit 0
+}
+
+# Check environment and Make command-line overrides as well as saved settings.
+check_nonempty() {
+    case "$2" in
+        *[![:space:]]*) return 0 ;;
+        *) echo "Empty setting: $1. Set a value or omit the setting." >&2; exit 1 ;;
+    esac
+}
+if [ "${COMPANY_CODE+x}" ]; then check_nonempty COMPANY_CODE "$COMPANY_CODE"; fi
+if [ "${PROXY_PORT+x}" ]; then check_nonempty PROXY_PORT "$PROXY_PORT"; fi
+if [ "${RUNTIME+x}" ]; then check_nonempty RUNTIME "$RUNTIME"; fi
+if [ "${GOPROXY+x}" ]; then check_nonempty GOPROXY "$GOPROXY"; fi
+if [ "${PROXY_BIND+x}" ]; then check_optional PROXY_BIND "$PROXY_BIND"; fi
+if [ "${IMAGE+x}" ]; then check_optional IMAGE "$IMAGE"; fi
+if [ "${CONTAINER_NAME+x}" ]; then check_optional CONTAINER_NAME "$CONTAINER_NAME"; fi
+if [ "${DEVICE_HOSTNAME+x}" ]; then check_optional DEVICE_HOSTNAME "$DEVICE_HOSTNAME"; fi
 
 company_code=''
 proxy_port=''
@@ -123,6 +206,9 @@ if [ -f "$config_file" ]; then
             PROXY_PORT) proxy_port=$value ;;
             RUNTIME) runtime=$value ;;
             GOPROXY) goproxy=$value ;;
+            PROXY_BIND|IMAGE|CONTAINER_NAME|DEVICE_HOSTNAME)
+                check_optional "${field%%=*}" "$value"
+                export "$field" ;;
             invalid) syntax_valid=false ;;
         esac
     done <<EOF
@@ -133,12 +219,13 @@ elif [ -e "$config_file" ] || [ -L "$config_file" ]; then
     exit 1
 elif [ "$1" = build ] && [ "$interactive" = false ]; then
     # CI can build a fresh checkout with Make variable overrides.
-    exit 0
+    run_configured "$@"
 fi
 
 if [ "$syntax_valid" = true ] && valid_company_code "$company_code" &&
     valid_port "$proxy_port" && valid_runtime "$runtime" && valid_goproxy "$goproxy"; then
-    exit 0
+    export COMPANY_CODE="$company_code" PROXY_PORT="$proxy_port" RUNTIME="$runtime" GOPROXY="$goproxy"
+    run_configured "$@"
 fi
 if [ "$interactive" = false ]; then
     echo 'Configuration is missing or invalid. Run make config in an interactive terminal.' >&2
@@ -196,8 +283,12 @@ if [ "$source_file" = "$config_file" ]; then
         exit 1
     fi
     mv "$staged_config" "$config_file"
-elif ! ln "$staged_config" "$config_file"; then
+elif ln "$staged_config" "$config_file"; then
+    rm -f "$staged_config"
+else
     echo 'Could not create config.env. Check whether it already exists and run make config again.' >&2
     exit 1
 fi
 echo 'Saved config.env.'
+export COMPANY_CODE="$company_code" PROXY_PORT="$proxy_port" RUNTIME="$runtime" GOPROXY="$goproxy"
+run_configured "$@"

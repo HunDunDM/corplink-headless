@@ -145,6 +145,12 @@ keeps valid values, and saves `config.env` before the command continues. Edit
 `config.env` with unquoted `KEY=value` assignments to change valid settings or
 set a custom `GOPROXY`.
 
+Only the eight settings in `config.env.example` are accepted. Omit a setting
+to use its default or prompt. Explicitly empty values are rejected, including
+on the Make command line. Use an IPv4 address or a bracketed IPv6 address
+such as `[::1]` for `PROXY_BIND`. A non-loopback bind can expose the
+unauthenticated proxy to other machines.
+
 New files include the optional settings from `config.env.example` as comments.
 A command-line `RUNTIME` applies to that invocation. The wizard saves the
 runtime you select for future commands.

@@ -74,7 +74,8 @@ with TemporaryDirectory() as directory:
 
     env = os.environ.copy()
     for variable in ("MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES", "CORPLINK_CONFIGURED",
-                     "COMPANY_CODE", "RUNTIME", "GOPROXY", "PROXY_PORT"):
+                     "COMPANY_CODE", "RUNTIME", "GOPROXY", "PROXY_PORT",
+                     "IMAGE", "CONTAINER_NAME", "DEVICE_HOSTNAME", "PROXY_BIND"):
         env.pop(variable, None)
     env["PATH"] = f"{root}{os.pathsep}{env['PATH']}"
     config = root / "config.env"
@@ -143,4 +144,21 @@ with TemporaryDirectory() as directory:
     assert "run: docker exec" in output
     assert "RUNTIME=auto" in config.read_text().splitlines()
     assert (root / "started-company").read_text() == "override-company\n"
+
+    saved = config.read_text()
+    for key in ("COMPANY_CODE", "RUNTIME", "PROXY_PORT", "GOPROXY", "IMAGE",
+                "DEVICE_HOSTNAME", "CONTAINER_NAME", "PROXY_BIND"):
+        config.write_text(saved + f"\n{key}=   # intentionally empty\n")
+        run_interactive(root, env, ["install"], b"", succeeds=False)
+        config.write_text(saved)
+        run_interactive(root, env, ["install", f"{key}="], b"", succeeds=False)
+
+    for setting in ("SHELL=/bin/false", "managed_label=other", "IMAGE=bad name",
+                    'CONTAINER_NAME=a"b', "DEVICE_HOSTNAME=bad/host", "PROXY_BIND=999.1.1.1",
+                    "PROXY_BIND=[1::2::3]", "PROXY_BIND=::1", "IMAGE=one\nIMAGE=two"):
+        config.write_text(saved + "\n" + setting + "\n")
+        run_interactive(root, env, ["install"], b"", succeeds=False)
+    config.write_text(saved + "\nPROXY_BIND=[::1]\nCONTAINER_NAME=custom-name\n")
+    output = run_interactive(root, env, ["start", "RUNTIME=docker"], b"")
+    assert "docker exec -it custom-name" in output
 PY

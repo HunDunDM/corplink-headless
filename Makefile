@@ -18,7 +18,6 @@ test:
 ifeq ($(CORPLINK_CONFIGURED),1)
 RUNTIME ?= auto
 GOPROXY ?= direct
--include config.env
 
 runtime := $(strip $(RUNTIME))
 ifeq ($(runtime),auto)
@@ -35,15 +34,15 @@ PROXY_BIND ?= 127.0.0.1
 proxy_port := $(or $(strip $(PROXY_PORT)),8888)
 company_code := $(strip $(COMPANY_CODE))
 build_goproxy := $(or $(strip $(GOPROXY)),direct)
-export DEVICE_HOSTNAME PROXY_BIND proxy_port company_code build_goproxy
+export IMAGE container_name DEVICE_HOSTNAME PROXY_BIND proxy_port company_code build_goproxy
 
 publish := -p "$$PROXY_BIND:$$proxy_port:8888"
-container_args = --name "$(container_name)" $(run_args) $(publish) \
-	--label "$(managed_label)" -e COMPANY_CODE="$$company_code" "$(IMAGE)"
+container_args = --name "$$container_name" $(run_args) $(publish) \
+	--label "$(managed_label)" -e COMPANY_CODE="$$company_code" "$$IMAGE"
 
 ifeq ($(runtime),docker)
 container_name := $(CONTAINER_NAME)
-run_args := --hostname "$(DEVICE_HOSTNAME)" --restart=always --device /dev/net/tun --cap-add NET_ADMIN --shm-size 512m
+run_args := --hostname "$$DEVICE_HOSTNAME" --restart=always --device /dev/net/tun --cap-add NET_ADMIN --shm-size 512m
 ensure_runtime = run_runtime docker info >/dev/null 2>&1 || { echo 'A Docker CLI and a running Docker engine are required.' >&2; exit 1; }
 build_cmd := docker build
 else ifeq ($(runtime),container)
@@ -66,11 +65,11 @@ endif
 .PHONY: install upgrade build start stop restart status shell destroy uninstall
 
 build_image = run_runtime $(build_cmd) --build-arg GOPROXY="$$build_goproxy" --label "$(managed_label)" \
-	--label "$(resource_label_prefix).image-ref=$(IMAGE)" -t "$(IMAGE)" .
+	--label "$(resource_label_prefix).image-ref=$$IMAGE" -t "$$IMAGE" .
 local_resources := sh ./scripts/local-resources.sh
-resource_args = "$(runtime)" "$(container_name)" "$(managed_label)" "$(IMAGE)"
+resource_args = "$(runtime)" "$$container_name" "$(managed_label)" "$$IMAGE"
 ensure_terminal = [ -t 0 ] && [ -t 1 ] || { echo 'Run make $@ from an interactive terminal.' >&2; exit 1; }
-ensure_company_code = [ "$(origin COMPANY_CODE)" = file ] || { echo 'Set COMPANY_CODE in config.env so it can be used on subsequent starts.' >&2; exit 1; }
+ensure_company_code = [ "$(origin COMPANY_CODE)" = environment ] && [ -n "$$company_code" ] || { echo 'Set COMPANY_CODE in config.env so it can be used on subsequent starts.' >&2; exit 1; }
 
 build:
 	@$(runtime_command); $(ensure_runtime)
@@ -88,7 +87,7 @@ start:
 	@$(ensure_company_code)
 	@$(runtime_command); $(ensure_runtime)
 	@$(runtime_command); build_status=0; \
-	if ! run_runtime $(runtime) image inspect "$(IMAGE)" >/dev/null 2>&1; then \
+	if ! run_runtime $(runtime) image inspect "$$IMAGE" >/dev/null 2>&1; then \
 		$(build_image) || build_status=$$?; \
 	fi; \
 	if [ "$(runtime)" = container ]; then \
@@ -99,7 +98,7 @@ start:
 	fi; \
 	exit "$$build_status"
 	@$(local_resources) start $(resource_args) $(container_args)
-	@$(runtime_command); run_runtime $(runtime) exec -it "$(container_name)" /opt/Corplink/corplink-headless -wait-for-vpn
+	@$(runtime_command); run_runtime $(runtime) exec -it "$$container_name" /opt/Corplink/corplink-headless -wait-for-vpn
 
 stop:
 	@$(local_resources) stop $(resource_args)
@@ -111,10 +110,10 @@ restart:
 	@$(MAKE) start
 
 status:
-	@$(runtime_command); run_runtime $(runtime) exec "$(container_name)" supervisorctl status
+	@$(runtime_command); run_runtime $(runtime) exec "$$container_name" supervisorctl status
 
 shell:
-	@$(runtime_command); run_runtime $(runtime) exec -it "$(container_name)" bash
+	@$(runtime_command); run_runtime $(runtime) exec -it "$$container_name" bash
 
 destroy:
 	@$(local_resources) destroy $(resource_args)
@@ -128,10 +127,10 @@ config_mode := $(if $(filter-out build clean test,$(or $(MAKECMDGOALS),build)),s
 
 .PHONY: config $(configured_targets)
 
-# Run before Make reads config.env so this invocation uses the saved values.
+# Only the parser reads config.env. Pass validated settings to Make as data.
 config:
 	@sh ./scripts/check-config.sh "$(config_mode)" "$(origin RUNTIME)"
 
-$(configured_targets): config
-	@$(MAKE) --no-print-directory CORPLINK_CONFIGURED=1 $@
+$(configured_targets):
+	@sh ./scripts/check-config.sh "$(config_mode)" "$(origin RUNTIME)" $(MAKE) --no-print-directory CORPLINK_CONFIGURED=1 $@
 endif
