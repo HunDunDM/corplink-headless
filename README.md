@@ -114,6 +114,7 @@ through the client and check its connection log for the `Corplink` proxy.
 make config                         # create or repair config.env
 make start                          # start the container and sign in on creation
 make status                         # supervised services
+make show-vpn-err                   # show the last 100 lines of corplink-headless stderr
 make shell                          # shell inside the container
 make stop                           # stop the container and keep the saved login
 make restart                        # stop, then start with the saved login
@@ -122,6 +123,11 @@ make destroy                        # remove the selected container and keep ima
 make clean                          # remove managed containers, unused images and startup entries across local engines
 make uninstall                      # clean up project resources and uninstall an empty macOS engine
 ```
+
+The Go client writes sign-in events, VPN state changes and errors to stderr.
+While the container is running, `make show-vpn-err` reads only
+`/var/log/corplink-headless/stderr.log`. Check it before `make destroy`
+removes the container.
 
 `make stop` preserves the container's filesystem and Feilian login state.
 With Docker, it also disables the restart policy so the container stays

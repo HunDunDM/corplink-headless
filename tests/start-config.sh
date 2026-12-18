@@ -253,4 +253,14 @@ with TemporaryDirectory() as directory:
     (root / "scripts/apple-launch-agent.sh").write_text("#!/bin/sh\nexit 1\n")
     output = run_interactive(root, env, ["start", "RUNTIME=container"], b"", succeeds=False)
     assert "make destroy and make start" in output and "-wait-for-vpn" not in output
+
+    # Read only the headless client's stderr, without a terminal or follow mode.
+    for runtime, name in (("docker", "proxy"), ("container", "device.proxy")):
+        (root / runtime).write_text('#!/bin/sh\nprintf "%s\\n" "$@" > log-args\n')
+        args = ["show-vpn-err", f"RUNTIME={runtime}", "CONTAINER_NAME=proxy", "DEVICE_HOSTNAME=device"]
+        subprocess.run(["make", *args], cwd=root, env=env, stdin=subprocess.DEVNULL,
+                       capture_output=True, check=True, timeout=15)
+        assert (root / "log-args").read_text().splitlines() == [
+            "exec", name, "tail", "-n", "100", "/var/log/corplink-headless/stderr.log",
+        ]
 PY
