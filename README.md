@@ -159,7 +159,9 @@ runtime (default `auto`), and Go module proxy (default `proxy.golang.org`, with
 same check before operating. The wizard fills missing or invalid settings,
 keeps valid values, and saves `config.env` before the command continues. Edit
 `config.env` with unquoted `KEY=value` assignments to change valid settings or
-set a custom `GOPROXY`.
+set a custom `GOPROXY`. Proxy URLs must omit usernames and passwords because
+`GOPROXY` is passed to the image builder as a build argument. The same URL
+and port checks apply to environment and Make command-line overrides.
 
 Only the eight settings in `config.env.example` are accepted. Omit a setting
 to use its default or prompt. Explicitly empty values are rejected, including

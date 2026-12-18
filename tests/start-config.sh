@@ -93,6 +93,21 @@ with TemporaryDirectory() as directory:
     )
     assert "GOPROXY=direct" in (root / "docker-build").read_text().splitlines()
     assert not config.exists()
+    (root / "docker-build").unlink()
+
+    # The non-interactive build without config.env must check overrides too.
+    for proxy in ("invalid", "https://proxy.example.org,,direct",
+                  "https://user:secret@proxy.example.org,direct",
+                  "direct|https://user@proxy.example.org",
+                  "https://first.example.org,http://:secret@second.example.org"):
+        for overrides, args in ((dict(env, GOPROXY=proxy), []), (env, [f"GOPROXY={proxy}"])):
+            result = subprocess.run(
+                ["make", "build", "RUNTIME=docker", *args], cwd=root, env=overrides,
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=15,
+            )
+            assert result.returncode != 0 and b"Invalid GOPROXY" in result.stderr, result.stderr
+            assert b"secret" not in result.stdout + result.stderr
+            assert not (root / "docker-build").exists()
 
     output = run_interactive(root, env, ["install"], b"example\nfixture-company\n65536\n\nbogus\ndocker\n2\n")
     assert "auto (Apple container)" in output
@@ -149,6 +164,23 @@ with TemporaryDirectory() as directory:
     assert (root / "started-company").read_text() == "override-company\n"
 
     saved = config.read_text()
+    # Reject bad overrides before restart has a chance to stop the proxy.
+    (root / "scripts/local-resources.sh").write_text('#!/bin/sh\ntouch runtime-called\n')
+    for setting in ("PROXY_PORT=0", "PROXY_PORT=65536", "PROXY_PORT=1a", "GOPROXY=broken",
+                    "GOPROXY=https://first.example.org|https://user:secret@second.example.org"):
+        key, value = setting.split("=", 1)
+        for overrides, args in ((dict(env, **{key: value}), []), (env, [setting])):
+            output = run_interactive(root, overrides, ["restart", "RUNTIME=docker", *args], b"", succeeds=False)
+            assert f"Invalid {key}" in output and "secret" not in output
+            assert not (root / "runtime-called").exists()
+    assert config.read_text() == saved
+
+    config.write_text(saved.replace("https://proxy.golang.org,direct", "https://user:secret@proxy.example.org"))
+    output = run_interactive(root, env, ["config"], b"2\n")
+    assert "Invalid GOPROXY" in output and "secret" not in output + config.read_text()
+    assert "GOPROXY=https://goproxy.cn,direct" in config.read_text()
+    config.write_text(saved)
+    shutil.copyfile(repo / "scripts/local-resources.sh", root / "scripts/local-resources.sh")
     for key in ("COMPANY_CODE", "RUNTIME", "PROXY_PORT", "GOPROXY", "IMAGE",
                 "DEVICE_HOSTNAME", "CONTAINER_NAME", "PROXY_BIND"):
         config.write_text(saved + f"\n{key}=   # intentionally empty\n")
@@ -166,17 +198,16 @@ with TemporaryDirectory() as directory:
     assert "docker exec -it custom-name" in output
 
     # Exercise the actual command logger and the arguments that reach Docker.
-    shutil.copyfile(repo / "scripts/local-resources.sh", root / "scripts/local-resources.sh")
     config.write_text(
         "COMPANY_CODE=corp;fixture\nRUNTIME=docker\nPROXY_BIND=[::1]\nPROXY_PORT=9080\n"
-        "GOPROXY=https://user:secret@proxy.example.org,direct\nIMAGE=custom:v2\n"
+        "GOPROXY=https://proxy.example.org/@team|file:///cache,direct\nIMAGE=custom:v2\n"
     )
     label = "io.github.overvenus.corplink-headless.managed=true"
     output = run_interactive(root, env, ["build"], b"")
     args = (root / "docker-build").read_text().splitlines()
     assert args.count("--label") == 1 and args[args.index("--label") + 1] == label
-    assert "GOPROXY=https://user:secret@proxy.example.org,direct" in args
-    assert "GOPROXY=<redacted>" in output and "secret" not in output
+    assert "GOPROXY=https://proxy.example.org/@team|file:///cache,direct" in args
+    assert "GOPROXY=<redacted>" in output and "proxy.example.org" not in output
 
     # An older image may reject -wait-for-vpn. Propagate that failure without
     # implicitly rebuilding the image or deleting the container.

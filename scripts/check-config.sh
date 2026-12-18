@@ -28,12 +28,15 @@ valid_runtime() {
 }
 
 valid_goproxy() {
+    # Build arguments are visible to the builder. Reject URL userinfo in
+    # every proxy, while allowing @ in a path or query.
     printf '%s\n' "$1" | awk '
         NR == 1 {
             n = split($0, proxies, /[,|]/)
             for (i = 1; i <= n; i++) {
                 if (proxies[i] !~ /^(direct|off)$/ &&
-                    proxies[i] !~ /^(https?:\/\/[^[:space:]#]+|file:\/\/\/[^[:space:]#]+)$/) exit 1
+                    proxies[i] !~ /^https?:\/\/[^[:space:]#@\/?]+([\/?][^[:space:]#]*)?$/ &&
+                    proxies[i] !~ /^file:\/\/\/[^[:space:]#]+$/) exit 1
             }
         }
         END { if (NR != 1 || n == 0) exit 1 }
@@ -172,9 +175,15 @@ check_nonempty() {
     esac
 }
 if [ "${COMPANY_CODE+x}" ]; then check_nonempty COMPANY_CODE "$COMPANY_CODE"; fi
-if [ "${PROXY_PORT+x}" ]; then check_nonempty PROXY_PORT "$PROXY_PORT"; fi
+if [ "${PROXY_PORT+x}" ] && ! valid_port "$PROXY_PORT"; then
+    echo 'Invalid PROXY_PORT. Enter a port from 1 to 65535.' >&2
+    exit 1
+fi
 if [ "${RUNTIME+x}" ]; then check_nonempty RUNTIME "$RUNTIME"; fi
-if [ "${GOPROXY+x}" ]; then check_nonempty GOPROXY "$GOPROXY"; fi
+if [ "${GOPROXY+x}" ] && ! valid_goproxy "$GOPROXY"; then
+    echo 'Invalid GOPROXY. Use proxy URLs without credentials, direct or off.' >&2
+    exit 1
+fi
 if [ "${PROXY_BIND+x}" ]; then check_optional PROXY_BIND "$PROXY_BIND"; fi
 if [ "${IMAGE+x}" ]; then check_optional IMAGE "$IMAGE"; fi
 if [ "${CONTAINER_NAME+x}" ]; then check_optional CONTAINER_NAME "$CONTAINER_NAME"; fi
@@ -222,8 +231,12 @@ elif [ "$1" = build ] && [ "$interactive" = false ]; then
     run_configured "$@"
 fi
 
+if [ -n "$goproxy" ] && ! valid_goproxy "$goproxy"; then
+    echo 'Invalid GOPROXY in config.env. Use proxy URLs without credentials, direct or off.' >&2
+    goproxy=''
+fi
 if [ "$syntax_valid" = true ] && valid_company_code "$company_code" &&
-    valid_port "$proxy_port" && valid_runtime "$runtime" && valid_goproxy "$goproxy"; then
+    valid_port "$proxy_port" && valid_runtime "$runtime" && [ -n "$goproxy" ]; then
     export COMPANY_CODE="$company_code" PROXY_PORT="$proxy_port" RUNTIME="$runtime" GOPROXY="$goproxy"
     run_configured "$@"
 fi
@@ -263,7 +276,7 @@ while ! valid_runtime "$runtime"; do
     if ! valid_runtime "$runtime"; then echo 'Choose a runtime from the list.' >&2; fi
 done
 
-while ! valid_goproxy "$goproxy"; do
+while [ -z "$goproxy" ]; do
     printf '%s\n' '  1) https://proxy.golang.org,direct' '  2) https://goproxy.cn,direct'
     prompt 'Go module proxy [1]: '
     case "$answer" in
