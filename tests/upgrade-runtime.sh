@@ -26,16 +26,7 @@ cat > "$test_dir/bin/netstat" <<'SH'
 #!/bin/sh
 exit 0
 SH
-cat > "$test_dir/bin/plutil" <<'PY'
-#!/usr/bin/env python3
-import json
-import sys
-
-value = json.load(sys.stdin)
-for key in sys.argv[2].split("."):
-    value = value[int(key)] if isinstance(value, list) else value[key]
-print(str(value).lower() if isinstance(value, bool) else value)
-PY
+cp "$repo_root/tests/fixtures/plutil" "$test_dir/bin/plutil"
 cat > "$test_dir/bin/brew" <<'SH'
 #!/bin/sh
 set -eu

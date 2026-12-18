@@ -67,9 +67,30 @@ case "$*" in
         [ "${volume_inventory_error:-0}" != 1 ] || exit 1
         printf '%s' "${remaining_volume:-}"
         ;;
-    'system status --format json') exit 64 ;;
+    'system status --format json')
+        [ "${apple_brew:-0}" = 1 ] || exit 64
+        if [ -f "$HOME/pkg/stopped" ]; then
+            case "${stop_result:-unregistered}" in
+                running) echo '{"status":"running"}'; exit 0 ;;
+                timeout) echo '{"status":"not running"}'; exit 1 ;;
+                malformed) echo '{'; exit 1 ;;
+                wrong_exit) echo '{"status":"unregistered"}'; exit 64 ;;
+                unregistered) echo '{"status":"unregistered"}'; exit 1 ;;
+                *) exit 90 ;;
+            esac
+        fi
+        printf '{"status":"running","paths":{"installRoot":"%s/pkg","appRoot":"%s"}}\n' \
+            "$HOME" "${pkg_app_root:-$HOME/Library/Application Support/com.apple.container}"
+        ;;
     'system status')
-        [ ! -f "$HOME/pkg/stopped" ] || exit 1
+        if [ -f "$HOME/pkg/stopped" ]; then
+            case "${stop_result:-unregistered}" in
+                timeout) echo 'apiserver is not running'; exit 1 ;;
+                error) exit 64 ;;
+                unregistered) echo 'apiserver is not running and not registered with launchd'; exit 1 ;;
+                *) exit 90 ;;
+            esac
+        fi
         printf 'application data root: %s\n' "${pkg_app_root:-$HOME/Library/Application Support/com.apple.container}"
         printf 'application install root: %s/pkg\n' "$HOME"
         ;;
@@ -137,8 +158,12 @@ mkdir -p "$test_dir/pkg/bin"
 pkg_data_dir="$test_dir/Library/Application Support/com.apple.container"
 mkdir -p "$pkg_data_dir"
 touch "$pkg_data_dir/user-data"
-sed 's|^        pkg_root=/usr/local$|        pkg_root="$HOME/pkg"|' \
-    "$repo_root/scripts/uninstall-runtime.sh" > "$test_dir/scripts/uninstall-runtime.sh"
+for script in uninstall-runtime apple-runtime; do
+    sed -e 's|^        pkg_root=/usr/local$|        pkg_root="$HOME/pkg"|' -e 's|/usr/bin/plutil|plutil|g' \
+        "$repo_root/scripts/$script.sh" > "$test_dir/scripts/$script.sh"
+done
+cp "$repo_root/tests/fixtures/plutil" "$test_dir/plutil"
+chmod +x "$test_dir/plutil"
 cp "$repo_root/scripts/runtime-command.sh" "$test_dir/scripts/runtime-command.sh"
 cat > "$test_dir/pkgutil" <<'SH'
 #!/bin/sh
@@ -187,6 +212,14 @@ grep -Fq 'custom or unverifiable data directory' "$test_dir/result"
 test ! -f "$test_dir/pkg/stopped"
 test -f "$pkg_data_dir/user-data"
 
+for result in timeout error; do
+    if stop_result="$result" uninstall_pkg > "$test_dir/result" 2>&1; then exit 1; fi
+    grep -Fq 'engine shutdown could not be verified' "$test_dir/result"
+    test -f "$test_dir/pkg/receipt"
+    test -f "$pkg_data_dir/user-data"
+    rm "$test_dir/pkg/stopped"
+done
+
 if pkg_uninstall_incomplete=1 uninstall_pkg > "$test_dir/result" 2>&1; then exit 1; fi
 grep -Fq '.pkg uninstall is incomplete' "$test_dir/result"
 test -f "$test_dir/pkg/receipt"
@@ -215,6 +248,16 @@ test ! -f "$test_dir/pkg/stopped"
 if apple_brew=1 pkg_app_root="$test_dir/custom-data" uninstall_pkg > "$test_dir/result" 2>&1; then exit 1; fi
 grep -Fq 'custom or unverifiable data directory' "$test_dir/result"
 test ! -f "$test_dir/pkg/stopped"
+
+for result in running timeout malformed wrong_exit; do
+    if apple_brew=1 stop_result="$result" uninstall_pkg > "$test_dir/result" 2>&1; then exit 1; fi
+    grep -Fq 'engine shutdown could not be verified' "$test_dir/result"
+    if grep -Eq 'run: brew (unpin|uninstall)' "$test_dir/result"; then exit 1; fi
+    test -f "$test_dir/pkg/pinned"
+    test -f "$test_dir/pkg/bin/container"
+    test -f "$pkg_data_dir/content/builder-image"
+    rm "$test_dir/pkg/stopped"
+done
 
 if apple_brew=1 brew_uninstall_error=1 uninstall_pkg > "$test_dir/result" 2>&1; then exit 1; fi
 test -f "$test_dir/pkg/pinned"

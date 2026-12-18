@@ -139,7 +139,9 @@ For a Docker builder managed by Buildx, use `docker buildx ls` to find the
 builder and `docker buildx rm BUILDER` to remove its registration and container.
 
 On macOS, with an empty engine and no volumes, Apple container mode stops the
-engine and uninstalls the running installation. Both Homebrew and official
+engine and verifies that the API server is unregistered before uninstalling.
+If this check fails, the installation and data directory are retained.
+Both Homebrew and official
 `.pkg` uninstalls delete the default Apple container data directory, including
 service images, BuildKit caches, and kernels, and remove user settings.
 For Homebrew, `make uninstall` also unregisters the login service.
