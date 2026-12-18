@@ -28,7 +28,10 @@ the selected engine. Run `make config` to set up the configuration separately.
 and output. `make start` builds the image if needed, starts the container, and
 follows its sign-in. Scan the QR code
 with the Feilian app if it appears. If your company requires VPN verification,
-approve the push in the app or enter the requested code in the same terminal.
+approve the push in the app or enter the six-digit code in the same terminal.
+Invalid formats are rejected locally. For SMS or email, type `resend` after
+one minute to request a new code. The client submits at most three codes per
+verification round and stops immediately if Feilian reports an attempt limit.
 When the VPN is connected, the command returns and the proxy continues running
 in the background.
 
