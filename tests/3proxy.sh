@@ -26,7 +26,8 @@ class Echo(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.end_headers()
-        blocked = {"forwarded", "via", "x-real-ip"}
+        blocked = {"forwarded", "via", "x-real-ip", "client-ip", "true-client-ip",
+                   "x-client-ip", "x-cluster-client-ip", "x-proxy-id", "x-bluecoat-via"}
         for name in self.headers.keys():
             if name.lower() in blocked or name.lower().startswith("x-forwarded-"):
                 self.wfile.write(b"proxy headers reached origin")
@@ -75,7 +76,10 @@ with http.server.HTTPServer(("127.0.0.1", 0), Echo) as origin:
     with connect(proxy_port) as peer:
         headers = ("Forwarded: for=192.0.2.1\r\nfOrWaRdEd: for=192.0.2.2\r\n"
                    "Via: synthetic\r\nX-Forwarded-For: 192.0.2.3\r\n"
-                   "X-Forwarded-Proto: http\r\nX-Real-IP: 192.0.2.4\r\n")
+                   "X-Forwarded-Proto: http\r\nX-Real-IP: 192.0.2.4\r\n"
+                   "Client-IP: 192.0.2.5\r\nTrue-Client-IP: 192.0.2.6\r\n"
+                   "X-Client-IP: 192.0.2.7\r\nX-Cluster-Client-IP: 192.0.2.8\r\n"
+                   "X-Proxy-ID: synthetic\r\nX-BlueCoat-Via: synthetic\r\n")
         proxied = request.replace("GET / ", f"GET http://{host}/ ")
         check_http(peer, proxied.replace("Authorization:", headers + "Authorization:"), b"proxy-ready")
     with connect(proxy_port) as peer:

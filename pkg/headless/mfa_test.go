@@ -8,18 +8,26 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/overvenus/corplink-headless/pkg/proto"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type scriptedMFA struct {
 	Interaction
 	inputs  []string
 	prompts []string
+	notices []string
 }
 
-func (*scriptedMFA) Notify(string)                         {}
+func (ui *scriptedMFA) Notify(msg string) { ui.notices = append(ui.notices, msg) }
+func (ui *scriptedMFA) Choose(ctx context.Context, prompt string) (string, error) {
+	return ui.ReadCode(ctx, prompt)
+}
 func (*scriptedMFA) WaitForTerminal(context.Context) error { return nil }
 func (ui *scriptedMFA) ReadCode(_ context.Context, prompt string) (string, error) {
 	ui.prompts = append(ui.prompts, prompt)
@@ -148,4 +156,135 @@ func TestMFAInvalidVerificationResponse(t *testing.T) {
 			t.Errorf("expected immediate failure for %q, got %v", data, err)
 		}
 	}
+}
+
+type pushStub struct {
+	mfaHTTPStub
+	events            []int32
+	startErr, recvErr error
+	calls             int
+}
+
+type pushStream struct {
+	grpc.ServerStreamingClient[proto.CodeResponse]
+	ctx  context.Context
+	stub *pushStub
+}
+
+func (s *pushStub) SendPushConfirm(ctx context.Context, req *proto.PushConfirmRequest, _ ...grpc.CallOption) (grpc.ServerStreamingClient[proto.CodeResponse], error) {
+	s.calls++
+	if req.Scene != "vpn" || s.calls > 1 {
+		return nil, errors.New("unexpected push request")
+	}
+	if s.startErr != nil {
+		return nil, s.startErr
+	}
+	return &pushStream{ctx: ctx, stub: s}, nil
+}
+
+func (s *pushStream) Recv() (*proto.CodeResponse, error) {
+	if len(s.stub.events) == 0 {
+		if s.stub.recvErr != nil {
+			return nil, s.stub.recvErr
+		}
+		<-s.ctx.Done()
+		return nil, s.ctx.Err()
+	}
+	event := s.stub.events[0]
+	s.stub.events = s.stub.events[1:]
+	return &proto.CodeResponse{Code: event}, nil
+}
+
+func TestMFAPush(t *testing.T) {
+	unsupported := status.Error(codes.Unimplemented, "sensitive")
+	for _, tc := range []struct {
+		name              string
+		events            []int32
+		startErr, recvErr error
+		wantError         string
+		fallback          bool
+	}{
+		{name: "approved", events: []int32{0, 1}},
+		{name: "declined", events: []int32{0, 2}, wantError: "declined"},
+		{name: "expired", events: []int32{3}, wantError: "expired"},
+		{name: "unknown", events: []int32{77}, wantError: "status 77"},
+		{name: "unsupported at start", startErr: unsupported, fallback: true},
+		{name: "unsupported on receive", recvErr: unsupported, fallback: true},
+		{name: "unavailable", recvErr: status.Error(codes.Unavailable, "sensitive"), wantError: "Unavailable"},
+		{name: "blocked", events: []int32{0}, wantError: "did not complete"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cli := &pushStub{events: tc.events, startErr: tc.startErr, recvErr: tc.recvErr}
+				cli.methods, cli.method = `{"types":["push","otp"]}`, "otp"
+				ui := &scriptedMFA{inputs: []string{"invalid", "PUSH", "123456"}}
+				start := time.Now()
+				err := completeMFA(WithInteraction(t.Context(), ui), cli)
+				if (err == nil) != (tc.wantError == "") ||
+					(err != nil && (!strings.Contains(err.Error(), tc.wantError) || strings.Contains(err.Error(), "sensitive"))) {
+					t.Fatalf("error = %v, want %q", err, tc.wantError)
+				}
+				var wantCodes []string
+				if tc.fallback {
+					wantCodes = []string{"123456"}
+				}
+				if cli.calls != 1 || !slices.Equal(cli.codes, wantCodes) || len(cli.events) != 0 {
+					t.Fatalf("push requests = %d, codes = %v, unread events = %v", cli.calls, cli.codes, cli.events)
+				}
+				if slices.Contains(tc.events, 0) && !strings.Contains(strings.Join(ui.notices, " "), "Approve") {
+					t.Fatalf("missing approval notice: %v", ui.notices)
+				}
+				if tc.name == "blocked" && (!errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 2*time.Minute) {
+					t.Fatalf("push ended after %v: %v", time.Since(start), err)
+				}
+			})
+		})
+	}
+}
+
+type delayedResend struct{ scriptedMFA }
+
+func (ui *delayedResend) ReadCode(ctx context.Context, prompt string) (string, error) {
+	if len(ui.prompts) == 0 {
+		time.Sleep(time.Minute)
+	}
+	return ui.scriptedMFA.ReadCode(ctx, prompt)
+}
+
+func TestMFAResendResetsCooldown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cli := &mfaHTTPStub{methods: `{"types":["email"]}`, method: "email"}
+		ui := &delayedResend{scriptedMFA{inputs: []string{"resend", "resend", "012345"}}}
+		if err := completeMFA(WithInteraction(t.Context(), ui), cli); err != nil {
+			t.Fatal(err)
+		}
+		if cli.sends != 2 || !slices.Equal(cli.codes, []string{"012345"}) ||
+			len(ui.prompts) != 3 || !strings.Contains(ui.prompts[2], "resend in") {
+			t.Fatalf("sends = %d, codes = %v, prompts = %v", cli.sends, cli.codes, ui.prompts)
+		}
+	})
+}
+
+func TestMFATimeoutStartsOnAttach(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		session := &startSession{changed: make(chan struct{})}
+		cli := &mfaHTTPStub{methods: `{"types":["mobile"]}`, method: "mobile"}
+		ctx, cancel := context.WithCancel(WithInteraction(t.Context(), session))
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- completeMFA(ctx, cli) }()
+		time.Sleep(mfaTimeout + time.Second)
+		synctest.Wait()
+		if cli.sends != 0 || len(done) != 0 {
+			t.Fatal("sent a code or timed out before terminal attachment")
+		}
+		session.watching.Store(true)
+		start := time.Now()
+		err := <-done
+		elapsed := time.Since(start)
+		if err == nil || !strings.Contains(err.Error(), "timed out") || cli.sends != 1 ||
+			elapsed < mfaTimeout || elapsed > mfaTimeout+time.Second {
+			t.Fatalf("after %v, sends = %d: %v", time.Since(start), cli.sends, err)
+		}
+	})
 }

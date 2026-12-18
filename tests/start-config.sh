@@ -56,7 +56,10 @@ with TemporaryDirectory() as directory:
     docker = root / "docker"
     docker.write_text(
         '#!/bin/sh\ncase "$1" in\n'
-        'info|image|exec) exit 0;;\n'
+        'info|image) exit 0;;\n'
+        'exec) exit "${EXEC_STATUS:-0}";;\n'
+        'container) [ "$2" = ls ];;\n'
+        'run) printf "%s\\n" "$@" > docker-run;;\n'
         'build) printf "%s\\n" "$@" > docker-build;;\n'
         '*) exit 1;;\nesac\n'
     )
@@ -161,4 +164,29 @@ with TemporaryDirectory() as directory:
     config.write_text(saved + "\nPROXY_BIND=[::1]\nCONTAINER_NAME=custom-name\n")
     output = run_interactive(root, env, ["start", "RUNTIME=docker"], b"")
     assert "docker exec -it custom-name" in output
+
+    # Exercise the actual command logger and the arguments that reach Docker.
+    shutil.copyfile(repo / "scripts/local-resources.sh", root / "scripts/local-resources.sh")
+    config.write_text(
+        "COMPANY_CODE=corp;fixture\nRUNTIME=docker\nPROXY_BIND=[::1]\nPROXY_PORT=9080\n"
+        "GOPROXY=https://user:secret@proxy.example.org,direct\nIMAGE=custom:v2\n"
+    )
+    label = "io.github.overvenus.corplink-headless.managed=true"
+    output = run_interactive(root, env, ["build"], b"")
+    args = (root / "docker-build").read_text().splitlines()
+    assert args.count("--label") == 1 and args[args.index("--label") + 1] == label
+    assert "GOPROXY=https://user:secret@proxy.example.org,direct" in args
+    assert "GOPROXY=<redacted>" in output and "secret" not in output
+
+    # An older image may reject -wait-for-vpn. Propagate that failure without
+    # implicitly rebuilding the image or deleting the container.
+    (root / "docker-build").unlink()
+    output = run_interactive(root, dict(env, EXEC_STATUS="2"), ["start"], b"", succeeds=False)
+    args = (root / "docker-run").read_text().splitlines()
+    assert args[args.index("-p") + 1] == "[::1]:9080:8888"
+    assert args[args.index("--label") + 1] == label
+    assert args[-3:] == ["-e", "COMPANY_CODE=corp;fixture", "custom:v2"]
+    assert "COMPANY_CODE=<redacted>" in output and "corp;fixture" not in output
+    assert "-wait-for-vpn" in output and "docker rm" not in output
+    assert not (root / "docker-build").exists()
 PY

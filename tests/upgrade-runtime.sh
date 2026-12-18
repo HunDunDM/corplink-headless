@@ -62,6 +62,8 @@ case "$*" in
         [ ! -e "$HOME/pinned" ] && [ ! -e "$HOME/running" ] || exit 90
         fixed_status=${upgrade_status:-0}
         printf 'brew %s\n' "$*" >> "$HOME/mutations"
+        # Target only the upgrade subshell waiting for this fake brew.
+        if [ "${interrupt_upgrade:-0}" = 1 ]; then kill -TERM "$PPID"; fi
         exit "$fixed_status"
         ;;
     *) exit 90 ;;
@@ -150,7 +152,17 @@ test -f "$test_dir/running"
 test -f "$test_dir/pinned"
 
 : > "$test_dir/mutations"
+status=0
+interrupt_upgrade=1 runtime_command upgrade || status=$?
+test "$status" -eq 143
+test "$(cat "$test_dir/mutations")" = "$expected"
+test -f "$test_dir/running"
+test -f "$test_dir/pinned"
+
+: > "$test_dir/mutations"
 rm "$test_dir/pinned" "$test_dir/running"
+if runtime_command upgrade; then exit 1; fi
+test ! -s "$test_dir/mutations"
 if start_error=1 update_available=0 registered=false loaded=false runtime_command upgrade; then exit 1; fi
 test "$(cat "$test_dir/mutations")" = 'container system start'
 : > "$test_dir/mutations"

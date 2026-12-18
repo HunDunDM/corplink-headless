@@ -65,3 +65,48 @@ test "$(cat "$cleanup_log")" = "$(printf '%s\n' 'container resources' 'Apple sta
 
 if docker_cleanup_status=1 clean; then exit 1; fi
 test "$(cat "$cleanup_log")" = "$both_engines"
+
+# Exercise the whole Make target. Only the selected runtime cleanup may
+# reach the remote context. The local Docker Desktop installation must stay.
+(
+    cd "$test_dir"
+    mkdir scripts
+    cp "$repo_root/Makefile" .
+    for script in check-config clean runtime-command local-resources uninstall-runtime; do
+        cp "$repo_root/scripts/$script.sh" scripts/
+    done
+    cp apple-launch-agent.sh scripts/
+    printf '%s\n' COMPANY_CODE=fixture PROXY_PORT=8888 RUNTIME=docker GOPROXY=direct > config.env
+    cat > brew <<'SH'
+#!/bin/sh
+echo "brew $*" >> operations
+[ "$*" = 'list --cask docker-desktop' ]
+SH
+    cat > docker <<'SH'
+#!/bin/sh
+set -eu
+[ "$DOCKER_CONTEXT" = remote ] || exit 90
+case "$*" in
+    'context inspect '*) echo ssh://fixture; echo endpoint >> operations ;;
+    'container ls --all --filter label=io.github.overvenus.corplink-headless.managed=true '*) echo 'owned old-name' ;;
+    'container inspect --format {{.State.Running}} owned') echo true ;;
+    'stop owned'|'rm owned'|'image rm --no-prune old:local') echo "$*" >> operations ;;
+    'image ls --all --no-trunc --filter label=io.github.overvenus.corplink-headless.managed=true '*) echo old:local ;;
+    'image inspect --format '*' old:local') echo 'sha256:owned|true' ;;
+    'container ls --all --quiet --filter ancestor=sha256:owned') ;;
+    'info --format '*) echo 'Linux|remote' ;;
+    'container ls --all --format '*) echo unrelated ;;
+    'image ls --all --no-trunc --format '*) ;;
+    *) exit 90 ;;
+esac
+SH
+    printf '#!/bin/sh\necho unexpected >> operations\nexit 90\n' > osascript
+    chmod +x brew docker osascript
+    env -i HOME="$test_dir" PATH="$test_dir:$PATH" DOCKER_CONTEXT=remote \
+        cleanup_log="$cleanup_log" apple_running=0 make uninstall > result 2> commands
+    grep -Fq 'Skipping Docker cleanup' commands
+    grep -Fq 'selected Docker engine is different' result
+    grep -Fxq '  docker container rm unrelated' result
+    test "$(cat operations)" = "$(printf '%s\n' endpoint 'stop owned' 'rm owned' \
+        'image rm --no-prune old:local' 'brew list --cask docker-desktop')"
+)
