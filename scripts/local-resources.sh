@@ -177,7 +177,10 @@ if [ "$action" = start ] || [ "$action" = restart ]; then
         docker) run_runtime docker run --pull=never -d "$@" ;;
         container)
             run_runtime container create "$@"
-            sh ./scripts/apple-launch-agent.sh proxy-enable "$name" "$managed_label"
+            if ! sh ./scripts/apple-launch-agent.sh proxy-enable "$name" "$managed_label"; then
+                echo 'Container created but first sign-in did not start. Fix the error, then run make destroy and make start.' >&2
+                exit 1
+            fi
             ;;
     esac
     if ! run_runtime "$runtime" exec -it "$name" /opt/Corplink/corplink-headless -wait-for-vpn; then
@@ -192,6 +195,11 @@ cleanup_apple_containers() {
         stop|destroy) sh ./scripts/apple-launch-agent.sh proxy-remove "$name" ;;
     esac
     if ! command -v container >/dev/null 2>&1; then
+        case "$action" in
+            stop|destroy)
+                echo "Cannot $action $name. Add the Apple container CLI to PATH and retry make $action." >&2
+                exit 1 ;;
+        esac
         echo 'Apple container CLI is unavailable. Skipping resource cleanup and engine uninstall.'
         exit 0
     fi

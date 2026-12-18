@@ -50,6 +50,16 @@ SH
 chmod +x container
 export PATH="$test_dir:$PATH" HOME="$test_dir"
 label=io.github.overvenus.corplink-headless.managed=true
+# Removing a stale LaunchAgent alone does not stop or delete the container.
+mkdir no-cli
+ln -s /bin/sh no-cli/sh
+ln -s "$(command -v dirname)" no-cli/dirname
+for action in stop destroy; do
+    if PATH="$test_dir/no-cli" sh scripts/local-resources.sh "$action" container ubuntu.one "$label" 2> errors; then exit 1; fi
+    grep -Fq "retry make $action" errors
+    test "$(cat actions)" = 'proxy-remove ubuntu.one'
+    rm actions
+done
 sh scripts/local-resources.sh start container ubuntu.one "$label" changed:local > result
 grep -Fq 'Container ubuntu.one is already running' result
 test ! -e actions

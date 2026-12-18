@@ -58,12 +58,12 @@ esac
 if [ -e "$plist" ] || [ -L "$plist" ]; then
     saved_cli="$(/usr/bin/plutil -extract ProgramArguments.4 raw -expect string -o - "$plist" 2>/dev/null)" || saved_cli=''
     if ! [ "$saved_cli" -ef "$cli" ]; then
-        echo "Proxy LaunchAgent $label uses another Apple container CLI. Run make clean before starting again." >&2
+        echo "Proxy LaunchAgent $label uses another Apple container CLI. Run make stop before starting again." >&2
         exit 1
     fi
 else
     if run_runtime /bin/launchctl print "$job" >/dev/null 2>&1; then
-        echo "Proxy LaunchAgent $label is loaded without its plist. Run make clean before starting again." >&2
+        echo "Proxy LaunchAgent $label is loaded without its plist. Run make stop before starting again." >&2
         exit 1
     fi
     mkdir -p "$agents_dir"
