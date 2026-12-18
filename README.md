@@ -28,7 +28,8 @@ the selected engine. Run `make config` to set up the configuration separately.
 It builds the image if needed, creates the container, and waits for the VPN
 to connect. Scan the QR code
 with the Feilian app if it appears. If your company requires VPN verification,
-approve the push in the app or enter the six-digit code in the same terminal.
+the client uses `MFA_METHOD` from `config.env` (default `otp`). Enter the
+six-digit code in the same terminal or approve the push in the app.
 Invalid formats are rejected locally. For SMS or email, type `resend` after
 one minute to request a new code. The client submits at most three codes per
 verification round and stops immediately if Feilian reports an attempt limit.
@@ -188,8 +189,9 @@ configuration.
 ## Configuration
 
 `make config` asks for the Feilian company code, proxy port (default `8888`),
-runtime (default `auto`), and Go module proxy (default `proxy.golang.org`, with
-`goproxy.cn` as the second choice). Commands that use the configuration run the
+runtime (default `auto`), Go module proxy (default `proxy.golang.org`, with
+`goproxy.cn` as the second choice), and VPN verification method (default
+`otp`). Commands that use the configuration run the
 same check before operating. The wizard fills missing or invalid settings,
 keeps valid values, and saves `config.env` before the command continues. Edit
 `config.env` with unquoted `KEY=value` assignments to change valid settings or
@@ -197,7 +199,15 @@ set a custom `GOPROXY`. Proxy URLs must omit usernames and passwords because
 `GOPROXY` is passed to the image builder as a build argument. The same URL
 and port checks apply to environment and Make command-line overrides.
 
-Only the eight settings in `config.env.example` are accepted. Omit a setting
+Set `MFA_METHOD` to `otp` (Feilian app code), `mobile` (SMS), `email` or
+`push` (in-app approval). Older configurations default to `otp`. Run
+`make config` to add the missing setting or edit it directly. The client
+uses this setting only when the server requires two-step verification.
+If the server does not offer the configured method, sign-in stops without
+trying another method. Choose a supported method in `config.env` and
+[recreate the container](#sign-in-again) to retry.
+
+Only the settings in `config.env.example` are accepted. Omit a setting
 to use its default or prompt. Explicitly empty values are rejected, including
 on the Make command line. Use an IPv4 address or a bracketed IPv6 address
 such as `[::1]` for `PROXY_BIND`. A non-loopback bind can expose the

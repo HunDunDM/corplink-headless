@@ -132,7 +132,23 @@ func TestInitialVPNConnection(t *testing.T) {
 	}
 }
 
+func TestConnectSkipsConfiguredMFAWhenNotRequired(t *testing.T) {
+	t.Setenv("MFA_METHOD", "push")
+	// This server accepts ConnectVpn directly and has no MFA endpoints.
+	client := &vpnConnectionStub{status: func(context.Context, int) (*proto.VpnStatusResponse, error) {
+		return &proto.VpnStatusResponse{Data: &proto.VpnStatusInfo{Status: proto.VpnStatus_Connected}}, nil
+	}}
+	ui := &scriptedMFA{}
+	if err := Connect().Execute(WithInteraction(t.Context(), ui), client); err != nil {
+		t.Fatal(err)
+	}
+	if client.checked != 1 || len(ui.prompts) != 0 || len(ui.notices) != 0 {
+		t.Fatalf("status checks = %d, prompts = %v, notices = %v", client.checked, ui.prompts, ui.notices)
+	}
+}
+
 func TestConnectVPNWithVerification(t *testing.T) {
+	t.Setenv("MFA_METHOD", "otp")
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()

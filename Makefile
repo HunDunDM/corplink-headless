@@ -18,6 +18,7 @@ test:
 ifeq ($(CORPLINK_CONFIGURED),1)
 RUNTIME ?= auto
 GOPROXY ?= direct
+MFA_METHOD ?= otp
 
 runtime := $(strip $(RUNTIME))
 ifeq ($(runtime),auto)
@@ -34,11 +35,11 @@ PROXY_BIND ?= 127.0.0.1
 proxy_port := $(or $(strip $(PROXY_PORT)),8888)
 company_code := $(strip $(COMPANY_CODE))
 build_goproxy := $(or $(strip $(GOPROXY)),direct)
-export IMAGE container_name DEVICE_HOSTNAME PROXY_BIND proxy_port company_code build_goproxy
+export IMAGE container_name DEVICE_HOSTNAME PROXY_BIND proxy_port company_code MFA_METHOD build_goproxy
 
 publish := -p "$$PROXY_BIND:$$proxy_port:8888"
 container_args = --name "$$container_name" $(run_args) $(publish) \
-	--label "$(managed_label)" -e COMPANY_CODE="$$company_code" "$$IMAGE"
+	--label "$(managed_label)" -e MFA_METHOD="$$MFA_METHOD" -e COMPANY_CODE="$$company_code" "$$IMAGE"
 
 ifeq ($(runtime),docker)
 container_name := $(CONTAINER_NAME)

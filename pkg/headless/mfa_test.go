@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -24,10 +25,7 @@ type scriptedMFA struct {
 	notices []string
 }
 
-func (ui *scriptedMFA) Notify(msg string) { ui.notices = append(ui.notices, msg) }
-func (ui *scriptedMFA) Choose(ctx context.Context, prompt string) (string, error) {
-	return ui.ReadCode(ctx, prompt)
-}
+func (ui *scriptedMFA) Notify(msg string)   { ui.notices = append(ui.notices, msg) }
 func (*scriptedMFA) RequireTerminal() error { return nil }
 func (ui *scriptedMFA) ReadCode(_ context.Context, prompt string) (string, error) {
 	ui.prompts = append(ui.prompts, prompt)
@@ -80,12 +78,15 @@ func TestMFAMethodsAndCodeFormat(t *testing.T) {
 		sends                 int
 	}{
 		{"direct OTP", `{"types":["otp"],"vpn_types":["email"]}`, "otp", 0},
+		{"configured SMS", `{"types":["otp","mobile"]}`, "mobile", 1},
+		{"configured OTP", `{"types":["mobile","otp"]}`, "otp", 0},
 		{"wrapped email", `{"code":0,"data":{"types":["email"]}}`, "email", 1},
 		{"direct SMS", `{"types":["mobile"]}`, "mobile", 1},
 		{"legacy list", `{"code":0,"data":{"vpn_types":["otp"]}}`, "otp", 0},
 		{"legacy single", `{"vpn_type":"otp"}`, "otp", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("MFA_METHOD", tc.method)
 			cli := &mfaHTTPStub{methods: tc.methods, method: tc.method}
 			// Invalid entries must not use up attempts. A resend during the
 			// cooldown must not trigger a second send or be submitted as a code.
@@ -100,6 +101,29 @@ func TestMFAMethodsAndCodeFormat(t *testing.T) {
 				t.Fatalf("missing format hint: %q", ui.prompts[1])
 			}
 		})
+	}
+}
+
+func TestMFADefaultAndUnsupportedMethod(t *testing.T) {
+	t.Setenv("MFA_METHOD", "otp")
+	if err := os.Unsetenv("MFA_METHOD"); err != nil {
+		t.Fatal(err)
+	}
+	cli := &mfaHTTPStub{methods: `{"types":["mobile","otp"]}`, method: "otp"}
+	ui := &scriptedMFA{inputs: []string{"012345"}}
+	if err := completeMFA(WithInteraction(t.Context(), ui), cli); err != nil {
+		t.Fatal(err)
+	}
+	if len(ui.prompts) != 1 || cli.sends != 0 || !slices.Equal(cli.codes, []string{"012345"}) {
+		t.Fatalf("prompts = %v, sends = %d, codes = %v", ui.prompts, cli.sends, cli.codes)
+	}
+
+	cli = &mfaHTTPStub{methods: `{"types":["mobile"]}`, method: "mobile"}
+	ui = &scriptedMFA{}
+	err := completeMFA(WithInteraction(t.Context(), ui), cli)
+	if err == nil || !strings.Contains(err.Error(), "MFA_METHOD=otp") || !strings.Contains(err.Error(), "mobile") ||
+		cli.sends != 0 || len(ui.prompts) != 0 {
+		t.Fatalf("unexpected fallback: error = %v, sends = %d, prompts = %v", err, cli.sends, ui.prompts)
 	}
 }
 
@@ -139,6 +163,7 @@ func TestMFARejections(t *testing.T) {
 }
 
 func TestMFAInvalidMethods(t *testing.T) {
+	t.Setenv("MFA_METHOD", "otp")
 	for _, data := range []string{"", "{}", `{"code":0}`, `{"types":[]}`, `{"types":["unknown"]}`, `{"code":0,"data":{"types":"otp"}}`} {
 		cli := &mfaHTTPStub{methods: data}
 		ui := &scriptedMFA{}
@@ -196,20 +221,20 @@ func (s *pushStream) Recv() (*proto.CodeResponse, error) {
 }
 
 func TestMFAPush(t *testing.T) {
+	t.Setenv("MFA_METHOD", "push")
 	unsupported := status.Error(codes.Unimplemented, "sensitive")
 	for _, tc := range []struct {
 		name              string
 		events            []int32
 		startErr, recvErr error
 		wantError         string
-		fallback          bool
 	}{
 		{name: "approved", events: []int32{0, 1}},
 		{name: "declined", events: []int32{0, 2}, wantError: "declined"},
 		{name: "expired", events: []int32{3}, wantError: "expired"},
 		{name: "unknown", events: []int32{77}, wantError: "status 77"},
-		{name: "unsupported at start", startErr: unsupported, fallback: true},
-		{name: "unsupported on receive", recvErr: unsupported, fallback: true},
+		{name: "unsupported at start", startErr: unsupported, wantError: "Unimplemented"},
+		{name: "unsupported on receive", recvErr: unsupported, wantError: "Unimplemented"},
 		{name: "unavailable", recvErr: status.Error(codes.Unavailable, "sensitive"), wantError: "Unavailable"},
 		{name: "blocked", events: []int32{0}, wantError: "did not complete"},
 	} {
@@ -217,18 +242,14 @@ func TestMFAPush(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				cli := &pushStub{events: tc.events, startErr: tc.startErr, recvErr: tc.recvErr}
 				cli.methods, cli.method = `{"types":["push","otp"]}`, "otp"
-				ui := &scriptedMFA{inputs: []string{"invalid", "PUSH", "123456"}}
+				ui := &scriptedMFA{}
 				start := time.Now()
 				err := completeMFA(WithInteraction(t.Context(), ui), cli)
 				if (err == nil) != (tc.wantError == "") ||
 					(err != nil && (!strings.Contains(err.Error(), tc.wantError) || strings.Contains(err.Error(), "sensitive"))) {
 					t.Fatalf("error = %v, want %q", err, tc.wantError)
 				}
-				var wantCodes []string
-				if tc.fallback {
-					wantCodes = []string{"123456"}
-				}
-				if cli.calls != 1 || !slices.Equal(cli.codes, wantCodes) || len(cli.events) != 0 {
+				if cli.calls != 1 || len(cli.codes) != 0 || len(ui.prompts) != 0 || len(cli.events) != 0 {
 					t.Fatalf("push requests = %d, codes = %v, unread events = %v", cli.calls, cli.codes, cli.events)
 				}
 				if slices.Contains(tc.events, 0) && !strings.Contains(strings.Join(ui.notices, " "), "Approve") {
@@ -252,6 +273,7 @@ func (ui *delayedResend) ReadCode(ctx context.Context, prompt string) (string, e
 }
 
 func TestMFAResendResetsCooldown(t *testing.T) {
+	t.Setenv("MFA_METHOD", "email")
 	synctest.Test(t, func(t *testing.T) {
 		cli := &mfaHTTPStub{methods: `{"types":["email"]}`, method: "email"}
 		ui := &delayedResend{scriptedMFA{inputs: []string{"resend", "resend", "012345"}}}
@@ -281,6 +303,7 @@ func (*unansweredMFA) ReadCode(ctx context.Context, _ string) (string, error) {
 }
 
 func TestMFAResponseDeadline(t *testing.T) {
+	t.Setenv("MFA_METHOD", "mobile")
 	synctest.Test(t, func(t *testing.T) {
 		cli := &mfaHTTPStub{methods: `{"types":["mobile"]}`, method: "mobile"}
 		start := time.Now()

@@ -24,7 +24,6 @@ type startPhase string
 
 const (
 	startProgress  startPhase = "progress"
-	startChooseMFA startPhase = "choose-mfa"
 	startEnterCode startPhase = "enter-code"
 	startConnected startPhase = "connected"
 	startFailed    startPhase = "failed"
@@ -80,14 +79,6 @@ func (s *startSession) Notify(message string) {
 	}
 }
 
-func (s *startSession) Choose(ctx context.Context, prompt string) (string, error) {
-	return s.prompt(ctx, startChooseMFA, prompt)
-}
-
-func (s *startSession) ReadCode(ctx context.Context, prompt string) (string, error) {
-	return s.prompt(ctx, startEnterCode, prompt)
-}
-
 func (s *startSession) Connected() {
 	if s.conn != nil {
 		// The terminal can close as soon as it receives the success message.
@@ -98,8 +89,8 @@ func (s *startSession) Connected() {
 	}
 }
 
-func (s *startSession) prompt(ctx context.Context, phase startPhase, message string) (string, error) {
-	if err := s.send(phase, message); err != nil {
+func (s *startSession) ReadCode(ctx context.Context, message string) (string, error) {
+	if err := s.send(startEnterCode, message); err != nil {
 		return "", err
 	}
 	for {
@@ -260,36 +251,28 @@ func WaitForVPN(ctx context.Context) error {
 				return nil
 			case startFailed:
 				return errors.New(update.Message)
-			case startChooseMFA, startEnterCode:
+			case startEnterCode:
 				if !interactive {
 					return errors.New("VPN verification requires a terminal. Run make destroy, then make start interactively.")
 				}
-				if update.Phase == startEnterCode {
-					// Disable driver echo before the password reader shows its prompt.
-					state, err := term.MakeRaw(terminal)
-					if err != nil {
-						return fmt.Errorf("could not disable terminal echo: %w", err)
-					}
-					codeState = state
-				} else {
-					fmt.Print(update.Message)
+				// Disable driver echo before the password reader shows its prompt.
+				state, err := term.MakeRaw(terminal)
+				if err != nil {
+					return fmt.Errorf("could not disable terminal echo: %w", err)
 				}
+				codeState = state
 				input := make(chan terminalReply, 1)
 				replies = input
 				go func() {
 					var result terminalReply
 					result.reply.ID = update.ID
-					if update.Phase == startEnterCode {
-						reader := term.NewTerminal(struct {
-							io.Reader
-							io.Writer
-						}{stdin, os.Stdout}, "")
-						result.reply.Value, result.err = reader.ReadPassword(update.Message)
-						if errors.Is(result.err, term.ErrPasteIndicator) {
-							result.err = nil
-						}
-					} else {
-						result.reply.Value, result.err = stdin.ReadString('\n')
+					reader := term.NewTerminal(struct {
+						io.Reader
+						io.Writer
+					}{stdin, os.Stdout}, "")
+					result.reply.Value, result.err = reader.ReadPassword(update.Message)
+					if errors.Is(result.err, term.ErrPasteIndicator) {
+						result.err = nil
 					}
 					input <- result
 				}()

@@ -27,6 +27,13 @@ valid_runtime() {
     esac
 }
 
+valid_mfa_method() {
+    case "$1" in
+        otp|mobile|email|push) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 valid_goproxy() {
     # Build arguments are visible to the builder. Reject URL userinfo in
     # every proxy, while allowing @ in a path or query.
@@ -98,9 +105,10 @@ check_optional() {
 # Preserve comments and validated optional settings when repairing guided values.
 config_fields() {
     awk -v mode="$1" -v code="$company_code" -v port="$proxy_port" \
-        -v runtime="$runtime" -v proxy="$goproxy" '
+        -v runtime="$runtime" -v proxy="$goproxy" -v mfa="$mfa_method" '
         BEGIN {
             values["COMPANY_CODE"] = code
+            values["MFA_METHOD"] = mfa
             values["PROXY_PORT"] = port
             values["RUNTIME"] = runtime
             values["GOPROXY"] = proxy
@@ -145,6 +153,7 @@ config_fields() {
         END {
             if (mode == "write") {
                 if (!seen["COMPANY_CODE"]) print "COMPANY_CODE=" code
+                if (!seen["MFA_METHOD"]) print "MFA_METHOD=" mfa
                 if (!seen["RUNTIME"]) print "RUNTIME=" runtime
                 if (!seen["PROXY_PORT"]) print "PROXY_PORT=" port
                 if (!seen["GOPROXY"]) print "GOPROXY=" proxy
@@ -175,6 +184,10 @@ check_nonempty() {
     esac
 }
 if [ "${COMPANY_CODE+x}" ]; then check_nonempty COMPANY_CODE "$COMPANY_CODE"; fi
+if [ "${MFA_METHOD+x}" ] && ! valid_mfa_method "$MFA_METHOD"; then
+    echo 'Invalid MFA_METHOD. Choose otp, mobile, email or push.' >&2
+    exit 1
+fi
 if [ "${PROXY_PORT+x}" ] && ! valid_port "$PROXY_PORT"; then
     echo 'Invalid PROXY_PORT. Enter a port from 1 to 65535.' >&2
     exit 1
@@ -190,6 +203,7 @@ if [ "${CONTAINER_NAME+x}" ]; then check_optional CONTAINER_NAME "$CONTAINER_NAM
 if [ "${DEVICE_HOSTNAME+x}" ]; then check_optional DEVICE_HOSTNAME "$DEVICE_HOSTNAME"; fi
 
 company_code=''
+mfa_method=''
 proxy_port=''
 runtime=''
 goproxy=''
@@ -212,6 +226,7 @@ if [ -f "$config_file" ]; then
         value=${field#*=}
         case "${field%%=*}" in
             COMPANY_CODE) company_code=$value ;;
+            MFA_METHOD) mfa_method=$value ;;
             PROXY_PORT) proxy_port=$value ;;
             RUNTIME) runtime=$value ;;
             GOPROXY) goproxy=$value ;;
@@ -235,10 +250,19 @@ if [ -n "$goproxy" ] && ! valid_goproxy "$goproxy"; then
     echo 'Invalid GOPROXY in config.env. Use proxy URLs without credentials, direct or off.' >&2
     goproxy=''
 fi
+if [ -n "$mfa_method" ] && ! valid_mfa_method "$mfa_method"; then
+    echo 'Invalid MFA_METHOD in config.env. Choose otp, mobile, email or push.' >&2
+fi
 if [ "$syntax_valid" = true ] && valid_company_code "$company_code" &&
     valid_port "$proxy_port" && valid_runtime "$runtime" && [ -n "$goproxy" ]; then
-    export COMPANY_CODE="$company_code" PROXY_PORT="$proxy_port" RUNTIME="$runtime" GOPROXY="$goproxy"
-    run_configured "$@"
+    # Older configs use OTP until an interactive make config fills in the setting.
+    if [ -z "$mfa_method" ] && { [ "$#" -gt 2 ] || [ "$interactive" = false ]; }; then
+        mfa_method=otp
+    fi
+    if valid_mfa_method "$mfa_method"; then
+        export COMPANY_CODE="$company_code" MFA_METHOD="$mfa_method" PROXY_PORT="$proxy_port" RUNTIME="$runtime" GOPROXY="$goproxy"
+        run_configured "$@"
+    fi
 fi
 if [ "$interactive" = false ]; then
     echo 'Configuration is missing or invalid. Run make config in an interactive terminal.' >&2
@@ -286,6 +310,12 @@ while [ -z "$goproxy" ]; do
     esac
 done
 
+while ! valid_mfa_method "$mfa_method"; do
+    prompt 'VPN verification method: otp (Feilian app code), mobile (SMS), email, push [otp]: '
+    mfa_method=${answer:-otp}
+    if ! valid_mfa_method "$mfa_method"; then echo 'Choose otp, mobile, email or push.' >&2; fi
+done
+
 staged_config=$(mktemp ./.config.env.XXXXXX)
 trap 'rm -f "$staged_config"' EXIT
 config_fields write "$source_file" > "$staged_config"
@@ -303,5 +333,5 @@ else
     exit 1
 fi
 echo 'Saved config.env.'
-export COMPANY_CODE="$company_code" PROXY_PORT="$proxy_port" RUNTIME="$runtime" GOPROXY="$goproxy"
+export COMPANY_CODE="$company_code" MFA_METHOD="$mfa_method" PROXY_PORT="$proxy_port" RUNTIME="$runtime" GOPROXY="$goproxy"
 run_configured "$@"
