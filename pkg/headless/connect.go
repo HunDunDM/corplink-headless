@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/overvenus/corplink-headless/pkg/proto"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type connectState struct{}
@@ -15,15 +17,31 @@ func Connect() Step {
 	return &connectState{}
 }
 
-func (s *connectState) listVPN(ctx context.Context, cli State) error {
-	resp, err := cli.GetVpnList(ctx, &proto.EmptyRequest{})
-	if err != nil {
-		return fmt.Errorf("failed to list VPNs: %w", rpcFailure{err})
+// Feilian can accept RPCs before it finishes restoring a saved session.
+// Retry only the read-only list query. Callers interpret business codes.
+func getVPNList(ctx context.Context, cli State) (*proto.VpnListResponse, error) {
+	delays := [...]time.Duration{2 * time.Second, 4 * time.Second}
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		resp, err := cli.GetVpnList(ctx, &proto.EmptyRequest{})
+		if err == nil {
+			return resp, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		code := status.Code(err)
+		if attempt == len(delays) || (code != codes.DeadlineExceeded && code != codes.Unavailable) {
+			return nil, rpcFailure{err}
+		}
+		delay := delays[attempt]
+		log.Printf("GetVpnList failed (%d/%d): %s, retrying in %s", attempt+1, len(delays)+1, code, delay)
+		if err := waitForPoll(ctx, delay); err != nil {
+			return nil, err
+		}
 	}
-	if resp.GetCode() != 0 {
-		return fmt.Errorf("GetVpnList rejected (%d)", resp.GetCode())
-	}
-	return nil
 }
 
 func (s *connectState) connectVPN(ctx context.Context, cli State) (int32, error) {
@@ -61,8 +79,12 @@ func vpnStatus(ctx context.Context, cli State) (proto.VpnStatus, error) {
 }
 
 func (s *connectState) Execute(ctx context.Context, cli State) error {
-	if err := s.listVPN(ctx, cli); err != nil {
-		return fmt.Errorf("failed to listVPN: %w", err)
+	resp, err := getVPNList(ctx, cli)
+	if err != nil {
+		return fmt.Errorf("failed to list VPNs: %w", err)
+	}
+	if resp.GetCode() != 0 {
+		return fmt.Errorf("GetVpnList rejected (%d)", resp.GetCode())
 	}
 	const maxMFARounds = 2
 	for rounds := 0; ; rounds++ {

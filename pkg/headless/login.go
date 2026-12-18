@@ -106,9 +106,9 @@ func (s *loginState) setCompanyInfo(ctx context.Context, cli State, matchResp *M
 }
 
 func (s *loginState) probeLogin(ctx context.Context, cli State) (bool, error) {
-	resp, err := cli.GetVpnList(ctx, &proto.EmptyRequest{})
+	resp, err := getVPNList(ctx, cli)
 	if err != nil {
-		return false, fmt.Errorf("failed to probeLogin: %w", rpcFailure{err})
+		return false, fmt.Errorf("failed to probeLogin: %w", err)
 	}
 	return resp.Code == 0, nil
 }
