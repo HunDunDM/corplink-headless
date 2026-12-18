@@ -5,4 +5,8 @@ import sys
 value = json.load(sys.stdin)
 for key in sys.argv[2].split("."):
     value = value[int(key)] if isinstance(value, list) else value[key]
-print(str(value).lower() if isinstance(value, bool) else value)
+if sys.argv[3] == "xml1":
+    # The companion xmllint stub passes through this single label.
+    print(value.get("io.github.overvenus.corplink-headless.managed", ""))
+else:
+    print(str(value).lower() if isinstance(value, bool) else value)

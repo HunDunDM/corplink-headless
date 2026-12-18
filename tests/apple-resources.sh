@@ -6,7 +6,7 @@ test_dir="$(mktemp -d "${TMPDIR:-/tmp}/corplink-apple-resources.XXXXXX")"
 trap 'rm -rf "$test_dir"' EXIT
 cd "$test_dir"
 mkdir scripts
-cp "$repo_root/scripts/runtime-command.sh" scripts/
+cp "$repo_root/scripts/runtime-command.sh" "$repo_root/scripts/apple-images.jq" scripts/
 cat > scripts/apple-launch-agent.sh <<'SH'
 #!/bin/sh
 echo "$*" >> actions
@@ -18,19 +18,7 @@ if [ "$(uname -s)" = Darwin ]; then
 else
     sed 's|/usr/bin/plutil|plutil|g; s|/usr/bin/xmllint|xmllint|g' \
         "$repo_root/scripts/local-resources.sh" > scripts/local-resources.sh
-    cat > plutil <<'PY'
-#!/usr/bin/env python3
-import json, sys
-value = json.load(sys.stdin)
-for key in sys.argv[2].split("."):
-    value = value[int(key)] if isinstance(value, list) else value[key]
-if sys.argv[3] == "xml1":
-    print(value.get("io.github.overvenus.corplink-headless.managed", ""))
-elif isinstance(value, list):
-    print(len(value))
-else:
-    print(value)
-PY
+    cp "$repo_root/tests/fixtures/plutil" plutil
     printf '#!/bin/sh\ncat\n' > xmllint
     chmod +x plutil xmllint
 fi
@@ -69,22 +57,47 @@ def variant(digest, managed=True):
 def image(name, *variants):
     return {"configuration": {"name": name, "descriptor": {"digest": name}}, "variants": variants}
 
+images = [image("mixed", variant("a"), variant("b", False)),
+          image("in-use", variant("c"), variant("shared")),
+          image("shared", variant("d")), image("empty"),
+          image("legacy", variant("old")), image("alias", variant("old")),
+          image("registry.example:5000/team/vpn:v1", variant("a"), variant("c"))]
 with open("images.json", "w") as f:
-    json.dump([image("mixed", variant("a"), variant("b", False)),
-               image("in-use", variant("c"), variant("shared")),
-               image("empty"), image("legacy", variant("old")),
-               image("alias", variant("old"))], f)
+    json.dump(images, f)
+
+# A late parse failure must protect even the earlier, valid candidates.
+broken = image("broken", variant("a"), variant("b"))
+del broken["variants"][1]["digest"]
+with open("broken.json", "w") as f:
+    json.dump(images + [broken], f)
 PY
 
 : > actions
 sh scripts/local-resources.sh clean container "$label" 2> errors
 grep -Fq 'Image in-use is in use' errors
+grep -Fq 'Image shared is in use' errors
 test "$(cat actions)" = "$(printf '%s\n' 'proxy-remove ubuntu.two' 'stop ubuntu.two' 'delete ubuntu.two' \
-    'image delete legacy' 'image delete alias')"
+    'image delete legacy' 'image delete alias' 'image delete registry.example:5000/team/vpn:v1')"
+test "$(cat queries)" = images
+
+# Without a remaining container both descriptor and variant references are free.
+: > actions
+touch deleted-unrelated
+sh scripts/local-resources.sh clean container "$label"
+test "$(cat actions)" = "$(printf '%s\n' 'image delete in-use' 'image delete shared' \
+    'image delete legacy' 'image delete alias' 'image delete registry.example:5000/team/vpn:v1')"
 
 # An unreadable second digest cannot authorize removing the entire reference.
 : > actions
-sed 's/"digest": "shared"/"missing": "shared"/' images.json > broken.json
 mv broken.json images.json
 if sh scripts/local-resources.sh clean container "$label" 2> errors; then exit 1; fi
+test ! -s actions
+
+for invalid in '' '{}' '[] []' '[{"configuration":{"name":"bad"}}]'; do
+    printf '%s\n' "$invalid" > images.json
+    if sh scripts/local-resources.sh clean container "$label" 2> errors; then exit 1; fi
+    test ! -s actions
+done
+echo '[]' > images.json
+sh scripts/local-resources.sh clean container "$label"
 test ! -s actions

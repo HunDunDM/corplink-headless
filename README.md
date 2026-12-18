@@ -339,8 +339,10 @@ application headers are retained. HTTPS CONNECT traffic remains encrypted.
 
 ## Testing
 
-Run `make test` with Docker available to check the shared proxy port, header
-filtering and local lifecycle scripts. Run `mise exec go@1.27.4 -- go test ./...`
+Run `make test` with Docker, Python 3 and `jq` available to check the shared
+proxy port, header filtering and local lifecycle scripts. Apple runtime tests
+use a simulated CLI and require no Apple container installation.
+Run `mise exec go@1.27.4 -- go test ./...`
 to check VPN connection polling, error handling, and verification-code retries.
 
 ## Acknowledgments

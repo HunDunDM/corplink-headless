@@ -26,10 +26,6 @@ apple_xml() {
     printf '%s\n' "$1" | /usr/bin/plutil -extract "$2" xml1 -o - -
 }
 
-apple_array_size() {
-    printf '%s\n' "$1" | /usr/bin/plutil -extract "$2" raw -expect array -o - -
-}
-
 apple_managed() {
     label_xml="$(apple_xml "$1" "$2" 2>/dev/null)" || return 1
     owned="$(printf '%s\n' "$label_xml" | /usr/bin/xmllint --xpath "string(/plist/dict/key[.=\"$managed_key\"]/following-sibling::*[1][self::string])" -)" || return 1
@@ -213,10 +209,6 @@ EOF
 cleanup_apple_images() {
     removal_failed=0
     images="$(run_runtime container image list --format json)" || return 1
-    # plutil needs a key path to count the top-level array. A failed lookup
-    # must not be mistaken for the end of the inventory or its variants.
-    images="{\"images\":$images}"
-    image_count="$(apple_array_size "$images" images)" || return 1
     remaining="$(apple_containers)" || return 1
     referenced_digests="$(while IFS= read -r id; do
         [ -n "$id" ] || continue
@@ -226,30 +218,20 @@ cleanup_apple_images() {
 $remaining
 EOF
     )" || return 1
-    index=0
-    while [ "$index" -lt "$image_count" ]; do
-        image_index=images.$index
-        index=$((index + 1))
-        image="$(apple_value "$images" "$image_index.configuration.name")" || return 1
-        variant=0
-        digests="$(apple_value "$images" "$image_index.configuration.descriptor.digest")" || return 1
-        # Deleting a reference removes all its variants. Every variant must be managed.
-        variant_count="$(apple_array_size "$images" "$image_index.variants")" || return 1
-        while [ "$variant" -lt "$variant_count" ]; do
-            labels="$image_index.variants.$variant.config.config.Labels"
-            apple_managed "$images" "$labels" || continue 2
-            variant_digest="$(apple_value "$images" "$image_index.variants.$variant.digest")" || return 1
-            digests="$(printf '%s\n%s' "$digests" "$variant_digest")"
-            variant=$((variant + 1))
-        done
-        [ "$variant" -gt 0 ] || continue
-        if printf '%s\n' "$referenced_digests" | grep -Fxq -e "$digests"; then
+    # Parse the inventory once and finish validation before deleting any image.
+    candidates="$(printf '%s\n' "$images" | jq -sr --arg key "$managed_key" \
+        --arg referenced "$referenced_digests" -f "$(dirname "$0")/apple-images.jq")" || return 1
+    while read -r disposition image; do
+        [ -n "$image" ] || continue
+        if [ "$disposition" = delete ]; then
+            run_runtime container image delete "$image" || removal_failed=1
+        else
             echo "Image $image is in use by another container." >&2
             [ "$action" = clean ] || removal_failed=1
-        else
-            run_runtime container image delete "$image" || removal_failed=1
         fi
-    done
+    done <<EOF
+$candidates
+EOF
     return "$removal_failed"
 }
 
