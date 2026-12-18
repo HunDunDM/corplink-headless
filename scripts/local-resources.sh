@@ -7,14 +7,9 @@ action=$1
 runtime=$2
 case "$action" in
     clean|uninstall) managed_label=$3 ;;
-    *)
-        name=$3
-        managed_label=$4
-        if [ "$action" = start ] || [ "$action" = build ]; then
-            configured_image=$5
-            shift 5
-        fi
-        ;;
+    start|restart|build) name=$3; managed_label=$4; configured_image=$5; shift 5 ;;
+    stop|destroy) name=$3; managed_label=$4 ;;
+    *) exit 2 ;;
 esac
 managed_key=${managed_label%%=*}
 
@@ -104,18 +99,28 @@ stop_apple_builder() {
     fi
 }
 
+stop_docker_container() {
+    run_runtime docker update --restart=no "$1" >/dev/null
+    if [ "$2" = true ]; then
+        run_runtime docker stop "$1"
+    fi
+}
+
 case "$action:$runtime" in
     build:*) build_image; exit ;;
-    start:docker)
+    start:docker|restart:docker)
         all="$(docker_containers)"
         id="$(printf '%s\n' "$all" | awk -v name="$name" '(":" $2) == (":" name) { print $1 }')"
         if [ -n "$id" ]; then
             running="$(run_runtime docker container inspect --format '{{.State.Running}}' "$id")"
-            if [ "$running" = true ]; then
+            if [ "$action" = start ] && [ "$running" = true ]; then
                 echo "Container $name is already running."
                 exit 0
             fi
             check_docker_container "$id"
+            if [ "$action" = restart ]; then
+                stop_docker_container "$id" "$running"
+            fi
             run_runtime docker start "$id"
             run_runtime docker update --restart=always "$id" >/dev/null
             exit
@@ -125,7 +130,7 @@ case "$action:$runtime" in
             exit 1
         fi
         ;;
-    start:container)
+    start:container|restart:container)
         all="$(apple_containers)"
         if printf '%s\n' "$all" | grep -Fxq -- "$name"; then
             details="$(run_runtime container inspect "$name")"
@@ -134,12 +139,18 @@ case "$action:$runtime" in
                 exit 1
             fi
             running="$(run_runtime container list --quiet)"
-            if printf '%s\n' "$running" | grep -Fxq -- "$name"; then
+            if [ "$action" = start ] && printf '%s\n' "$running" | grep -Fxq -- "$name"; then
                 echo "Container $name is already running."
                 exit 0
             fi
             check_apple_container "$details"
             stop_apple_builder "$running"
+            if [ "$action" = restart ]; then
+                sh ./scripts/apple-launch-agent.sh proxy-remove "$name"
+                if printf '%s\n' "$running" | grep -Fxq -- "$name"; then
+                    run_runtime container stop "$name"
+                fi
+            fi
             exec sh ./scripts/apple-launch-agent.sh proxy-enable "$name" "$managed_label"
         fi
         ;;
@@ -147,7 +158,7 @@ case "$action:$runtime" in
     *) exit 2 ;;
 esac
 
-if [ "$action" = start ]; then
+if [ "$action" = start ] || [ "$action" = restart ]; then
     if ! [ -t 0 ] || ! [ -t 1 ]; then
         echo 'Run make start from an interactive terminal to create the container and sign in.' >&2
         exit 1
@@ -220,14 +231,13 @@ cleanup_docker_containers() {
             clean|uninstall) ;;
             *) [ "$actual_name" = "$name" ] || continue ;;
         esac
-        if [ "$action" = stop ]; then
-            run_runtime docker update --restart=no "$id" >/dev/null
-        fi
         is_running="$(run_runtime docker container inspect --format '{{.State.Running}}' "$id")"
-        if [ "$is_running" = true ]; then
-            run_runtime docker stop "$id"
-        fi
-        if [ "$action" != stop ]; then
+        if [ "$action" = stop ]; then
+            stop_docker_container "$id" "$is_running"
+        else
+            if [ "$is_running" = true ]; then
+                run_runtime docker stop "$id"
+            fi
             run_runtime docker rm "$id"
         fi
     done <<EOF

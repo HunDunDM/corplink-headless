@@ -139,11 +139,17 @@ printf '%s\n' COMPANY_CODE=examplecorp PROXY_PORT=8888 RUNTIME=docker GOPROXY=di
 unattended() (
     cd "$test_dir"
     env -i PATH="$test_dir:$PATH" HOME="$test_dir" resource_log="$resource_log" existing_container=1 \
-        container_running="$1" make "$2" </dev/null > result 2> commands
+        container_running="$1" old_image="${3:-sha256:project}" make "$2" </dev/null > result 2> commands
 )
 unattended true start
 grep -Fq 'Container corplink is already running' "$test_dir/result"
 test ! -s "$resource_log"
+if unattended true restart sha256:older; then exit 1; fi
+grep -Fq 'different image' "$test_dir/commands"
+test ! -s "$resource_log"
+unattended true restart
+test "$(cat "$resource_log")" = "$(printf '%s\n' --restart=no stopped started --restart=always)"
+: > "$resource_log"
 unattended false restart
 test "$(cat "$resource_log")" = "$(printf '%s\n' --restart=no started --restart=always)"
 if grep -Fq 'docker exec' "$test_dir/commands"; then exit 1; fi

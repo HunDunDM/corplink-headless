@@ -76,18 +76,13 @@ upgrade:
 	@sh ./scripts/upgrade-runtime.sh "$(runtime)"
 
 # Only creation needs a terminal to complete Feilian login.
-start:
+start restart:
 	@$(ensure_company_code)
 	@$(runtime_command); $(ensure_runtime)
-	@$(local_resources) start $(resource_args) "$$IMAGE" $(container_args)
+	@$(local_resources) $@ $(resource_args) "$$IMAGE" $(container_args)
 
 stop:
 	@$(local_resources) stop $(resource_args)
-
-restart:
-	@$(ensure_company_code)
-	@$(MAKE) stop
-	@$(MAKE) start
 
 status:
 	@$(runtime_command); run_runtime $(runtime) exec "$$container_name" supervisorctl status

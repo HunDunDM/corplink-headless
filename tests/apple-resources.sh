@@ -53,6 +53,16 @@ label=io.github.overvenus.corplink-headless.managed=true
 sh scripts/local-resources.sh start container ubuntu.one "$label" changed:local > result
 grep -Fq 'Container ubuntu.one is already running' result
 test ! -e actions
+restart() {
+    company_code="$1" proxy_port=8888 PROXY_BIND=127.0.0.1 \
+        sh scripts/local-resources.sh restart container ubuntu.one "$label" old:local </dev/null
+}
+if restart changed 2> errors; then exit 1; fi
+grep -Fq 'different company code' errors
+test ! -e actions
+restart fixture
+test "$(cat actions)" = "$(printf '%s\n' 'proxy-remove ubuntu.one' 'stop ubuntu.one' "proxy-enable ubuntu.one $label")"
+: > actions
 stopped=ubuntu.one company_code=fixture proxy_port=8888 PROXY_BIND=127.0.0.1 \
     sh scripts/local-resources.sh start container ubuntu.one "$label" old:local </dev/null
 test "$(cat actions)" = "proxy-enable ubuntu.one $label"

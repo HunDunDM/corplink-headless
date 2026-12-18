@@ -126,8 +126,9 @@ make uninstall                      # clean up project resources and uninstall a
 `make stop` preserves the container's filesystem and Feilian login state.
 With Docker, it also disables the restart policy so the container stays
 stopped after a Docker daemon restart. `make start` restores `--restart=always`
-after successfully starting the container. `make restart` runs `make stop`
-followed by `make start` if the stop succeeds. For an existing container,
+after successfully starting the container. `make restart` checks the image and
+configuration before stopping and starting the container. If the settings
+have changed, the running container stays up. For an existing container,
 success means the container started. The VPN may still be connecting or
 may have failed.
 
