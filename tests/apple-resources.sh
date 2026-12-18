@@ -30,9 +30,16 @@ case "$*" in
     'system status') ;;
     'list --all --quiet'|'list --quiet')
         for id in ubuntu.one ubuntu.two unrelated; do
+            if [ "$*" = 'list --quiet' ] && [ "$id" = "${stopped:-}" ]; then continue; fi
             if [ ! -e "deleted-$id" ]; then echo "$id"; fi
         done ;;
-    'inspect ubuntu.'*) echo '[{"configuration":{"labels":{"io.github.overvenus.corplink-headless.managed":"true"}}}]' ;;
+    'inspect ubuntu.'*) echo '[{"configuration":{
+        "labels":{"io.github.overvenus.corplink-headless.managed":"true"},
+        "image":{"descriptor":{"digest":"old"}},
+        "initProcess":{"environment":["COMPANY_CODE=fixture"]},
+        "publishedPorts":[{"containerPort":8888,"proto":"tcp","hostAddress":"127.0.0.1","hostPort":8888}]
+    }}]' ;;
+    'image inspect old:local') echo '[{"configuration":{"descriptor":{"digest":"old"}}}]' ;;
     'inspect unrelated') echo '[{"configuration":{"labels":{},"image":{"descriptor":{"digest":"shared"}}}}]' ;;
     'stop '*|'image delete '*) echo "$*" >> actions ;;
     'delete '*) echo "$*" >> actions; touch "deleted-$2" ;;
@@ -43,6 +50,13 @@ SH
 chmod +x container
 export PATH="$test_dir:$PATH" HOME="$test_dir"
 label=io.github.overvenus.corplink-headless.managed=true
+sh scripts/local-resources.sh start container ubuntu.one "$label" changed:local > result
+grep -Fq 'Container ubuntu.one is already running' result
+test ! -e actions
+stopped=ubuntu.one company_code=fixture proxy_port=8888 PROXY_BIND=127.0.0.1 \
+    sh scripts/local-resources.sh start container ubuntu.one "$label" old:local </dev/null
+test "$(cat actions)" = "proxy-enable ubuntu.one $label"
+: > actions
 sh scripts/local-resources.sh destroy container ubuntu.one "$label"
 test "$(cat actions)" = "$(printf '%s\n' 'proxy-remove ubuntu.one' 'stop ubuntu.one' 'delete ubuntu.one')"
 test ! -e queries

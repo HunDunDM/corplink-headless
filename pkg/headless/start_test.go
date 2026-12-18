@@ -15,71 +15,92 @@ import (
 	"google.golang.org/grpc/metadata"
 )
 
-type testTerminal struct {
-	net.Conn
-	decoder *json.Decoder
-}
-
-func attachTerminal(t *testing.T, ctx context.Context, session *startSession) *testTerminal {
-	t.Helper()
-	server, terminal := net.Pipe()
-	if err := terminal.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	go session.serve(ctx, server)
-	return &testTerminal{terminal, json.NewDecoder(terminal)}
-}
-
-func (term *testTerminal) read(t *testing.T) startUpdate {
-	t.Helper()
-	var update startUpdate
-	if err := term.decoder.Decode(&update); err != nil {
-		t.Fatal(err)
-	}
-	return update
-}
-
-func TestStartupPromptReattach(t *testing.T) {
+func TestStartupPrompt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
+		server, terminal := net.Pipe()
+		defer server.Close()
+		defer terminal.Close()
+		session := &startSession{conn: server}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
-		session := &startSession{changed: make(chan struct{})}
-		replies := make(chan string, 1)
+		done := make(chan error, 1)
 		go func() {
-			code, _ := session.ReadCode(ctx, "Enter code")
-			replies <- code
+			code, err := session.ReadCode(ctx, "Enter code")
+			if err == nil && code != "012345" {
+				err = errors.New("accepted wrong reply")
+			}
+			if err == nil {
+				session.Connected()
+			}
+			done <- err
 		}()
-		synctest.Wait()
-		first := attachTerminal(t, ctx, session)
-		prompt := first.read(t)
-		if prompt.Phase != startEnterCode || prompt.ID == 0 {
-			t.Fatalf("prompt = %+v", prompt)
+		var update startUpdate
+		decoder := json.NewDecoder(terminal)
+		if err := decoder.Decode(&update); err != nil || update.Phase != startEnterCode || update.ID == 0 {
+			t.Fatalf("prompt = %+v, err = %v", update, err)
 		}
-		second := attachTerminal(t, ctx, session)
-		if update := second.read(t); update.Phase != startFailed || !strings.Contains(update.Message, "Another make start") {
-			t.Fatalf("second terminal: %+v", update)
-		}
-		second.Close()
-		first.Close()
-		synctest.Wait()
-		term := attachTerminal(t, ctx, session)
-		defer term.Close()
-		if got := term.read(t); got != prompt {
-			t.Fatalf("resumed with %+v, want %+v", got, prompt)
-		}
-		encoder := json.NewEncoder(term)
-		for _, reply := range []startReply{{prompt.ID - 1, "111111"}, {prompt.ID, " 012345 "}} {
+		encoder := json.NewEncoder(terminal)
+		for _, reply := range []startReply{{update.ID - 1, "111111"}, {update.ID, " 012345 "}} {
 			if err := encoder.Encode(reply); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if update := term.read(t); update.Phase != startProgress || update.ID <= prompt.ID {
-			t.Fatalf("after reply: %+v", update)
+		if err := decoder.Decode(&update); err != nil || update.Phase != startConnected {
+			t.Fatalf("result = %+v, err = %v", update, err)
 		}
-		if got := <-replies; got != "012345" {
-			t.Fatalf("accepted wrong reply %q", got)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if session.RequireTerminal() == nil {
+			t.Fatal("terminal retained after login")
 		}
 	})
+}
+
+func TestOnlyFirstStartAcceptsTerminal(t *testing.T) {
+	// Use a short relative path for the Unix socket even with a long TMPDIR.
+	t.Chdir(t.TempDir())
+	const path = "first/start.sock"
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- serveStart(ctx, path, func(ctx context.Context) error {
+			ui := interactionFrom(ctx)
+			if err := ui.RequireTerminal(); err != nil {
+				return err
+			}
+			ui.Connected()
+			return nil
+		})
+	}()
+	conn, err := dialStart(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	decoder := json.NewDecoder(conn)
+	for _, phase := range []startPhase{startProgress, startConnected} {
+		var update startUpdate
+		if err := decoder.Decode(&update); err != nil || update.Phase != phase {
+			t.Fatalf("want %s, got %+v, err = %v", phase, update, err)
+		}
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	called := false
+	err = serveStart(ctx, path, func(ctx context.Context) error {
+		called = true
+		return interactionFrom(ctx).RequireTerminal()
+	})
+	if !called || err == nil || !strings.Contains(err.Error(), "make destroy") {
+		t.Fatalf("background start called = %t, err = %v", called, err)
+	}
 }
 
 type savedLoginStub struct {
@@ -112,66 +133,47 @@ func (s *savedLoginStub) DisconnectVpn(ctx context.Context, _ *proto.EmptyReques
 	return &proto.CodeResponse{}, nil
 }
 
-func TestManualReconnectWithSavedLogin(t *testing.T) {
+func TestBackgroundStartWithSavedLogin(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		session := &startSession{changed: make(chan struct{}), reconnect: make(chan struct{}, 1)}
-		ctx, cancel := context.WithCancel(WithInteraction(t.Context(), session))
+		ctx, cancel := context.WithCancel(WithInteraction(t.Context(), &startSession{}))
 		defer cancel()
 		stub := &savedLoginStub{}
-		connected := true
-		var statusError error
-		stub.status = func(ctx context.Context, _ int) (*proto.VpnStatusResponse, error) {
+		stub.status = func(ctx context.Context, check int) (*proto.VpnStatusResponse, error) {
 			md, _ := metadata.FromOutgoingContext(ctx)
 			if tokens := md.Get("corplink-token"); len(tokens) != 1 || tokens[0] != "fixture" {
 				return nil, errors.New("missing credentials")
 			}
-			if statusError != nil {
-				return nil, statusError
-			}
-			state := proto.VpnStatus_Disconnected
-			if connected || stub.connects == 2 {
-				state = proto.VpnStatus_Connected
+			state := proto.VpnStatus_Connected
+			if check == 2 {
+				state = proto.VpnStatus_Disconnected
 			}
 			return &proto.VpnStatusResponse{Data: &proto.VpnStatusInfo{Status: state}}, nil
 		}
 		client := &Client{CorpLinkClient: stub, token: Token{CorplinkToken: "fixture"}}
 		done := make(chan error, 1)
 		go func() { done <- client.Run(ctx) }()
-		synctest.Wait()
-		follow := func(want startPhase) {
-			t.Helper()
-			term := attachTerminal(t, ctx, session)
-			defer term.Close()
-			for {
-				update := term.read(t)
-				if update.Phase == startProgress {
-					continue
-				}
-				if update.Phase != want {
-					t.Fatalf("got %+v, want %s", update, want)
-				}
-				break
-			}
-			synctest.Wait()
-		}
-		follow(startConnected)
-		statusError = errors.New("unavailable")
-		follow(startFailed)
-		statusError = nil
-		connected = false
-		before := stub.checked
 		time.Sleep(11 * time.Second)
 		synctest.Wait()
-		if stub.checked <= before || stub.connects != 1 {
-			t.Fatalf("checks=%d connects=%d", stub.checked, stub.connects)
-		}
-		follow(startConnected)
-		if stub.matches != 2 || stub.connects != 2 {
-			t.Fatalf("matches=%d connects=%d", stub.matches, stub.connects)
+		if stub.checked != 2 || stub.matches != 1 || stub.connects != 1 {
+			t.Fatalf("checks=%d matches=%d connects=%d", stub.checked, stub.matches, stub.connects)
 		}
 		cancel()
 		if err := <-done; err != nil || stub.disconnects != 1 {
 			t.Fatalf("disconnects=%d err=%v", stub.disconnects, err)
 		}
 	})
+}
+
+type expiredLoginStub struct{ savedLoginStub }
+
+func (*expiredLoginStub) GetVpnList(context.Context, *proto.EmptyRequest, ...grpc.CallOption) (*proto.VpnListResponse, error) {
+	return &proto.VpnListResponse{Code: 101}, nil
+}
+
+func TestBackgroundStartWithExpiredLogin(t *testing.T) {
+	client := &Client{CorpLinkClient: &expiredLoginStub{}}
+	err := client.Run(WithInteraction(t.Context(), &startSession{}))
+	if err == nil || !strings.Contains(err.Error(), "make destroy") {
+		t.Fatalf("expected a request to recreate the container without fetching a QR code, got %v", err)
+	}
 }

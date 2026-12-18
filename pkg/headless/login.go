@@ -306,6 +306,11 @@ func (s *loginState) Execute(ctx context.Context, cli State) error {
 		log.Print("Using saved login")
 		return nil
 	}
+	if ui := interactionFrom(ctx); ui != nil {
+		if err := ui.RequireTerminal(); err != nil {
+			return err
+		}
+	}
 	for range 10 {
 		if err := ctx.Err(); err != nil {
 			return err

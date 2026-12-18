@@ -50,16 +50,18 @@ def run_interactive(root, env, args, answers, *, succeeds=True):
 with TemporaryDirectory() as directory:
     root = Path(directory)
     (root / "scripts").mkdir()
-    for path in ("Makefile", "config.env.example", "scripts/check-config.sh", "scripts/runtime-command.sh"):
+    for path in ("Makefile", "config.env.example", "scripts/check-config.sh", "scripts/runtime-command.sh",
+                 "scripts/local-resources.sh"):
         shutil.copyfile(repo / path, root / path)
 
     docker = root / "docker"
     docker.write_text(
         '#!/bin/sh\ncase "$1" in\n'
-        'info|image) exit 0;;\n'
+        'info) exit 0;;\n'
+        'image) [ "${MISSING_IMAGE:-0}" = 0 ];;\n'
         'exec) exit "${EXEC_STATUS:-0}";;\n'
         'container) [ "$2" = ls ];;\n'
-        'run) printf "%s\\n" "$@" > docker-run;;\n'
+        'run) printf "%s\\n" "$@" > docker-run\nprintf "%s\\n" "$company_code" > started-company;;\n'
         'build) printf "%s\\n" "$@" > docker-build;;\n'
         '*) exit 1;;\nesac\n'
     )
@@ -69,9 +71,6 @@ with TemporaryDirectory() as directory:
     uname.chmod(0o755)
     (root / "scripts/install-runtime.sh").write_text(
         '#!/bin/sh\nprintf "%s\\n" "$1" "$company_code" "$proxy_port" "$build_goproxy" > installed\n'
-    )
-    (root / "scripts/local-resources.sh").write_text(
-        '#!/bin/sh\n[ "$1" = start ] || exit 1\nprintf "%s\\n" "$company_code" > started-company\n'
     )
     (root / "scripts/clean.sh").write_text("#!/bin/sh\ntouch cleaned\n")
 
@@ -122,7 +121,15 @@ with TemporaryDirectory() as directory:
     } <= set(saved.splitlines())
     subprocess.run(["make", "config"], cwd=root, env=env, check=True, timeout=15)
     assert config.read_text() == saved
-    run_interactive(root, env, ["start"], b"\n")
+    # Check for a terminal before building or creating a new container.
+    result = subprocess.run(
+        ["make", "start"], cwd=root, env=dict(env, MISSING_IMAGE="1"), stdin=subprocess.DEVNULL,
+        capture_output=True, timeout=15,
+    )
+    assert result.returncode != 0 and b"interactive terminal" in result.stderr, result.stderr
+    assert not (root / "docker-build").exists() and not (root / "docker-run").exists()
+    output = run_interactive(root, dict(env, MISSING_IMAGE="1"), ["start"], b"\n")
+    assert (root / "docker-build").exists() and output.count("-wait-for-vpn") == 1
     assert (root / "started-company").read_text() == "fixture-company\n"
 
     config.write_text(
@@ -219,5 +226,27 @@ with TemporaryDirectory() as directory:
     assert args[-3:] == ["-e", "COMPANY_CODE=corp;fixture", "custom:v2"]
     assert "COMPANY_CODE=<redacted>" in output and "corp;fixture" not in output
     assert "-wait-for-vpn" in output and "docker rm" not in output
+    assert "make destroy, then make start" in output
     assert not (root / "docker-build").exists()
+
+    # Simulate Apple creation without launchd or a real container engine.
+    apple = root / "container"
+    apple.write_text(
+        '#!/bin/sh\ncase "$*" in\n'
+        '"system status"|"list --all --quiet") ;;\n'
+        '"image inspect custom:v2") exit 1;;\n'
+        '"list --quiet") echo buildkit;;\n'
+        '"build --arch arm64 "*|"builder stop"|"create "*|"exec -it ubuntu.corplink-headless "*) '
+        'echo "$1" >> apple-actions;;\n'
+        '*) exit 90;;\nesac\n'
+    )
+    apple.chmod(0o755)
+    (root / "scripts/apple-launch-agent.sh").write_text(
+        '#!/bin/sh\necho "$1" >> apple-actions\n'
+    )
+    output = run_interactive(root, env, ["start", "RUNTIME=container"], b"")
+    assert (root / "apple-actions").read_text().splitlines() == [
+        "build", "builder", "create", "proxy-enable", "exec",
+    ]
+    assert output.count("-wait-for-vpn") == 1 and "corp;fixture" not in output
 PY

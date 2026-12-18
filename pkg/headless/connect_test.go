@@ -135,14 +135,13 @@ func TestConnectVPNWithVerification(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
-		session := &startSession{changed: make(chan struct{})}
-		session.publish(startProgress, "Connecting VPN", nil)
 		server, terminal := net.Pipe()
+		defer server.Close()
+		session := &startSession{conn: server}
 		defer terminal.Close()
 		if err := terminal.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
 			t.Fatal(err)
 		}
-		go session.serve(ctx, server)
 
 		client := &mfaConnectionStub{vpnConnectionStub: vpnConnectionStub{
 			status: func(context.Context, int) (*proto.VpnStatusResponse, error) {
@@ -163,6 +162,10 @@ func TestConnectVPNWithVerification(t *testing.T) {
 			if err := encoder.Encode(startReply{ID: update.ID, Value: code}); err != nil {
 				t.Fatal(err)
 			}
+		}
+		var update startUpdate
+		if err := decoder.Decode(&update); err != nil || update.Phase != startProgress {
+			t.Fatalf("verification result = %+v, err = %v", update, err)
 		}
 		if err := <-done; err != nil {
 			t.Fatal(err)

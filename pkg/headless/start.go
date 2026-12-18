@@ -11,15 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
 	"golang.org/x/term"
 )
 
-const startSocket = "/run/corplink-headless/start.sock"
+const startSocket = "/opt/Corplink/.first-start/start.sock"
 
 type startPhase string
 
@@ -44,29 +42,34 @@ type startReply struct {
 
 const maxReplyBytes = 512
 
-// The daemon keeps the current QR code or MFA prompt available for a terminal
-// that attaches or reattaches after login has already started.
+// One supervised client owns the VPN. Only its first launch has a terminal.
 type startSession struct {
-	mu             sync.Mutex
-	update         startUpdate
-	changed        chan struct{}
-	reply          chan string
-	checkConnected func(context.Context) (bool, error)
-	reconnect      chan struct{}
-	watching       atomic.Bool
+	conn net.Conn
+	id   uint64
+}
+
+func (s *startSession) RequireTerminal() error {
+	if s.conn == nil {
+		return errors.New("sign-in requires a terminal. Run make destroy, then make start")
+	}
+	return nil
+}
+
+func (s *startSession) send(phase startPhase, message string) error {
+	if err := s.RequireTerminal(); err != nil {
+		return err
+	}
+	s.id++
+	if err := s.conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return err
+	}
+	return json.NewEncoder(s.conn).Encode(startUpdate{ID: s.id, Phase: phase, Message: message})
 }
 
 func (s *startSession) Notify(message string) {
-	s.publish(startProgress, message, nil)
-}
-
-func (s *startSession) WaitForTerminal(ctx context.Context) error {
-	for !s.watching.Load() {
-		if err := waitForPoll(ctx); err != nil {
-			return err
-		}
+	if s.conn != nil {
+		_ = s.send(startProgress, message)
 	}
-	return nil
 }
 
 func (s *startSession) Choose(ctx context.Context, prompt string) (string, error) {
@@ -77,165 +80,79 @@ func (s *startSession) ReadCode(ctx context.Context, prompt string) (string, err
 	return s.prompt(ctx, startEnterCode, prompt)
 }
 
-func (s *startSession) Connected(check func(context.Context) (bool, error)) <-chan struct{} {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.checkConnected = check
-	s.publishLocked(startConnected, "VPN connected.", nil)
-	return s.reconnect
-}
-
-func (s *startSession) publish(phase startPhase, message string, reply chan string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.publishLocked(phase, message, reply)
-}
-
-func (s *startSession) publishLocked(phase startPhase, message string, reply chan string) {
-	s.update = startUpdate{ID: s.update.ID + 1, Phase: phase, Message: message}
-	s.reply = reply
-	close(s.changed)
-	s.changed = make(chan struct{})
+func (s *startSession) Connected() {
+	if s.conn != nil {
+		_ = s.send(startConnected, "VPN connected.")
+		_ = s.conn.Close()
+		s.conn = nil
+	}
 }
 
 func (s *startSession) prompt(ctx context.Context, phase startPhase, message string) (string, error) {
-	reply := make(chan string, 1)
-	s.publish(phase, message, reply)
-	select {
-	case <-ctx.Done():
-		return "", ctx.Err()
-	case value := <-reply:
-		return value, nil
+	if err := s.send(phase, message); err != nil {
+		return "", err
 	}
+	conn := s.conn
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetReadDeadline(time.Now()) })
+	defer stop()
+	scanner := bufio.NewScanner(conn)
+	scanner.Buffer(make([]byte, maxReplyBytes), maxReplyBytes)
+	for scanner.Scan() {
+		var response startReply
+		if err := json.Unmarshal(scanner.Bytes(), &response); err != nil {
+			return "", errors.New("invalid terminal reply")
+		}
+		if response.ID == s.id {
+			return strings.TrimSpace(response.Value), nil
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return "", errors.New("lost the sign-in terminal")
 }
 
-func listenForStart(path string) (net.Listener, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, err
-	}
-	listener, err := net.Listen("unix", path)
-	if !errors.Is(err, syscall.EADDRINUSE) {
-		return listener, err
-	}
-	conn, dialErr := net.DialTimeout("unix", path, time.Second)
-	if dialErr == nil {
-		conn.Close()
-	}
-	if !errors.Is(dialErr, syscall.ECONNREFUSED) {
-		return nil, err
-	}
-	// The supervised process may have been stopped before unlinking its socket.
-	if err := os.Remove(path); err != nil {
-		return nil, err
-	}
-	return net.Listen("unix", path)
-}
-
-// ServeStart exposes startup progress to make start inside the same container.
+// The private socket directory persists in the container's writable layer.
+// Its creation claims the one interactive start, even if sign-in is interrupted.
 func ServeStart(ctx context.Context, run func(context.Context) error) error {
-	listener, err := listenForStart(startSocket)
+	return serveStart(ctx, startSocket, run)
+}
+
+func serveStart(ctx context.Context, path string, run func(context.Context) error) error {
+	if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return run(WithInteraction(ctx, &startSession{}))
+		}
+		return fmt.Errorf("failed to create startup directory: %w", err)
+	}
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
 	if err != nil {
 		return fmt.Errorf("failed to open the startup socket: %w", err)
 	}
-	defer listener.Close()
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	session := &startSession{changed: make(chan struct{}), reconnect: make(chan struct{}, 1)}
-	session.publish(startProgress, "Signing in to Feilian…", nil)
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			go session.serve(ctx, conn)
-		}
-	}()
+	stop := context.AfterFunc(ctx, func() { _ = listener.Close() })
+	_ = listener.SetDeadline(time.Now().Add(time.Minute))
+	conn, err := listener.Accept()
+	stop()
+	_ = listener.Close()
+	if err != nil {
+		return fmt.Errorf("waiting for the first sign-in terminal: %w", err)
+	}
+	defer conn.Close()
+	session := &startSession{conn: conn}
+	session.Notify("Signing in to Feilian…")
 	err = run(WithInteraction(ctx, session))
-	if err != nil && ctx.Err() == nil {
-		session.publish(startFailed, err.Error(), nil)
-		// Leave the result available if the daemon failed before make start attached.
-		timer := time.NewTimer(3 * time.Second)
-		defer timer.Stop()
-		select {
-		case <-ctx.Done():
-		case <-timer.C:
-		}
+	if err != nil && ctx.Err() == nil && session.conn != nil {
+		_ = session.send(startFailed, err.Error())
 	}
 	return err
 }
 
-func (s *startSession) serve(ctx context.Context, conn net.Conn) {
-	encoder := json.NewEncoder(conn)
-	if !s.watching.CompareAndSwap(false, true) {
-		defer conn.Close()
-		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		_ = encoder.Encode(startUpdate{Phase: startFailed, Message: "Another make start is already following the login."})
-		return
-	}
-	defer func() {
-		_ = conn.Close()
-		s.watching.Store(false)
-	}()
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
-	go func() {
-		defer cancel()
-		scanner := bufio.NewScanner(conn)
-		scanner.Buffer(make([]byte, maxReplyBytes), maxReplyBytes)
-		for scanner.Scan() {
-			if ctx.Err() != nil {
-				return
-			}
-			var response startReply
-			if err := json.Unmarshal(scanner.Bytes(), &response); err != nil {
-				return
-			}
-			s.mu.Lock()
-			if response.ID == s.update.ID && s.reply != nil {
-				s.reply <- strings.TrimSpace(response.Value)
-				s.publishLocked(startProgress, "Continuing verification…", nil)
-			}
-			s.mu.Unlock()
-		}
-	}()
-	for first := true; ; first = false {
-		s.mu.Lock()
-		update, changed, checkConnected := s.update, s.changed, s.checkConnected
-		s.mu.Unlock()
-		if first && update.Phase == startConnected && checkConnected != nil {
-			connected, err := checkConnected(ctx)
-			if err != nil {
-				update = startUpdate{Phase: startFailed, Message: err.Error()}
-			} else if !connected {
-				s.publish(startProgress, "VPN disconnected. Reconnecting…", nil)
-				s.reconnect <- struct{}{}
-				continue
-			}
-		}
-		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		if err := encoder.Encode(update); err != nil {
-			return
-		}
-		if update.Phase == startConnected || update.Phase == startFailed {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-changed:
-		}
-	}
-}
-
-func dialStart(ctx context.Context) (net.Conn, error) {
+func dialStart(ctx context.Context, path string) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	dialer := net.Dialer{}
 	for {
-		conn, err := dialer.DialContext(ctx, "unix", startSocket)
+		conn, err := dialer.DialContext(ctx, "unix", path)
 		if err == nil {
 			return conn, nil
 		}
@@ -255,7 +172,7 @@ type terminalReply struct {
 
 // WaitForVPN runs in the container exec attached to the caller's terminal.
 func WaitForVPN(ctx context.Context) error {
-	conn, err := dialStart(ctx)
+	conn, err := dialStart(ctx, startSocket)
 	if err != nil {
 		return fmt.Errorf("could not attach to VPN startup: %w", err)
 	}
@@ -362,7 +279,7 @@ func WaitForVPN(ctx context.Context) error {
 				return err
 			}
 			if len(data)+1 > maxReplyBytes {
-				return errors.New("verification input too long. Run make start again to retry")
+				return errors.New("verification input too long")
 			}
 			if _, err := conn.Write(append(data, '\n')); err != nil {
 				return fmt.Errorf("could not send verification input: %w", err)

@@ -145,36 +145,27 @@ func (c *Client) Run(ctx context.Context) error {
 	})
 	ctx = metadata.NewOutgoingContext(ctx, md)
 	ui := interactionFrom(ctx)
-	monitor := &waitExit{}
 
-	for {
-		if err := Login().Execute(ctx, c); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return fmt.Errorf("login failed: %w", err)
+	if err := Login().Execute(ctx, c); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
+		return fmt.Errorf("login failed: %w", err)
+	}
+	if ui != nil {
+		ui.Notify("Connecting VPN…")
+	}
+	if err := Connect().Execute(ctx, c); err != nil {
+		if ctx.Err() == nil {
+			return fmt.Errorf("failed to connect VPN: %w", err)
+		}
+	} else {
 		if ui != nil {
-			ui.Notify("Connecting VPN…")
+			ui.Connected()
 		}
-		if err := Connect().Execute(ctx, c); err != nil {
-			if ctx.Err() == nil {
-				return fmt.Errorf("failed to connect VPN: %w", err)
-			}
-			break
-		}
-		if ui != nil {
-			monitor.reconnect = ui.Connected(func(ctx context.Context) (bool, error) {
-				return GetVpnStatus(metadata.NewOutgoingContext(ctx, md), c)
-			})
-		}
-		if err := monitor.Execute(ctx, c); errors.Is(err, errReconnectVPN) {
-			c.companyDomain = nil
-			continue
-		} else if err != nil {
+		if err := WaitExit().Execute(ctx, c); err != nil {
 			return fmt.Errorf("failed to monitor VPN: %w", err)
 		}
-		break
 	}
 
 	// Preserve RPC metadata and give disconnect its own deadline after shutdown starts.

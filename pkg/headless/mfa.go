@@ -108,14 +108,12 @@ func callMFA(ctx context.Context, cli State, path string, body map[string]string
 func completeMFA(ctx context.Context, cli State) (err error) {
 	ui := interactionFrom(ctx)
 	if ui == nil {
-		return errors.New("run make start to complete VPN verification")
+		return errors.New("VPN verification requires an interactive first start")
 	}
-	ui.Notify("VPN requires two-step verification.")
-	// A background start can reach this point at macOS login. Wait for the
-	// terminal before sending a message or prompting the Feilian app.
-	if err := ui.WaitForTerminal(ctx); err != nil {
+	if err := ui.RequireTerminal(); err != nil {
 		return err
 	}
+	ui.Notify("VPN requires two-step verification.")
 	ctx, cancel := context.WithTimeout(ctx, mfaTimeout)
 	defer cancel()
 	defer func() {

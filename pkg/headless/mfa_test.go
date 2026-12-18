@@ -28,7 +28,7 @@ func (ui *scriptedMFA) Notify(msg string) { ui.notices = append(ui.notices, msg)
 func (ui *scriptedMFA) Choose(ctx context.Context, prompt string) (string, error) {
 	return ui.ReadCode(ctx, prompt)
 }
-func (*scriptedMFA) WaitForTerminal(context.Context) error { return nil }
+func (*scriptedMFA) RequireTerminal() error { return nil }
 func (ui *scriptedMFA) ReadCode(_ context.Context, prompt string) (string, error) {
 	ui.prompts = append(ui.prompts, prompt)
 	if len(ui.inputs) == 0 {
@@ -265,25 +265,27 @@ func TestMFAResendResetsCooldown(t *testing.T) {
 	})
 }
 
-func TestMFATimeoutStartsOnAttach(t *testing.T) {
+func TestBackgroundMFASkipsCodeDelivery(t *testing.T) {
+	cli := &mfaHTTPStub{methods: `{"types":["mobile"]}`, method: "mobile"}
+	err := completeMFA(WithInteraction(t.Context(), &startSession{}), cli)
+	if err == nil || !strings.Contains(err.Error(), "make destroy") || cli.sends != 0 {
+		t.Fatalf("background verification sent %d codes: %v", cli.sends, err)
+	}
+}
+
+type unansweredMFA struct{ scriptedMFA }
+
+func (*unansweredMFA) ReadCode(ctx context.Context, _ string) (string, error) {
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+
+func TestMFAResponseDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		session := &startSession{changed: make(chan struct{})}
 		cli := &mfaHTTPStub{methods: `{"types":["mobile"]}`, method: "mobile"}
-		ctx, cancel := context.WithCancel(WithInteraction(t.Context(), session))
-		defer cancel()
-		done := make(chan error, 1)
-		go func() { done <- completeMFA(ctx, cli) }()
-		time.Sleep(mfaTimeout + time.Second)
-		synctest.Wait()
-		if cli.sends != 0 || len(done) != 0 {
-			t.Fatal("sent a code or timed out before terminal attachment")
-		}
-		session.watching.Store(true)
 		start := time.Now()
-		err := <-done
-		elapsed := time.Since(start)
-		if err == nil || !strings.Contains(err.Error(), "timed out") || cli.sends != 1 ||
-			elapsed < mfaTimeout || elapsed > mfaTimeout+time.Second {
+		err := completeMFA(WithInteraction(t.Context(), &unansweredMFA{}), cli)
+		if err == nil || !strings.Contains(err.Error(), "timed out") || cli.sends != 1 || time.Since(start) != mfaTimeout {
 			t.Fatalf("after %v, sends = %d: %v", time.Since(start), cli.sends, err)
 		}
 	})

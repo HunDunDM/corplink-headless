@@ -24,9 +24,9 @@ make start
 
 `make install` opens the configuration wizard on a new checkout before installing
 the selected engine. Run `make config` to set up the configuration separately.
-`make start` and `make restart` require an interactive terminal for both input
-and output. `make start` builds the image if needed, starts the container, and
-follows its sign-in. Scan the QR code
+`make start` requires an interactive terminal only when creating a container.
+It builds the image if needed, creates the container, and waits for the VPN
+to connect. Scan the QR code
 with the Feilian app if it appears. If your company requires VPN verification,
 approve the push in the app or enter the six-digit code in the same terminal.
 Invalid formats are rejected locally. For SMS or email, type `resend` after
@@ -35,9 +35,13 @@ verification round and stops immediately if Feilian reports an attempt limit.
 When the VPN is connected, the command returns and the proxy continues running
 in the background.
 
-Running `make start` again uses the saved login and prompts only for steps that
-Feilian requires. If you close the terminal during sign-in, run `make start`
-again to resume. Use `make stop` to stop the container.
+If the container is already running, `make start` reports that and exits
+successfully without checking the VPN. If the container is stopped, it starts
+with its saved login in the background. Neither case prompts for verification
+or waits for VPN connectivity. Use `make stop` to stop the container.
+
+**Sign-in is interactive only once per container.** If sign-in is interrupted
+or the VPN stops working, [recreate the container](#sign-in-again).
 
 Each sign-in attempt has a ten-minute deadline. Unscanned QR codes refresh
 after one minute. Once scanned, confirm on the phone within the remaining
@@ -49,6 +53,25 @@ starting the proxy. The builder and its cache stay available for the next build.
 Configure your client to use **HTTP or SOCKS5 at `127.0.0.1:8888`**. Docker and
 Apple container both publish the shared proxy port on the host's loopback
 interface by default. Only clients on the host can use this published address.
+
+## Sign in again
+
+Recreate the container if you closed the terminal before sign-in finished,
+Feilian requires another QR scan or verification code, or the container is
+running but the VPN failed to connect or disconnected. Both `make restart`
+and `make stop` followed by `make start` reuse the existing container and
+cannot reopen the sign-in prompt.
+
+Run these commands in order from an interactive terminal, using the same
+runtime and container name for both commands.
+
+```bash
+make destroy
+make start
+```
+
+`make destroy` clears the selected container's saved login and keeps the
+image. `make start` creates a new container and waits for you to sign in.
 
 ## Route selected destinations through the SOCKS5 proxy
 
@@ -89,7 +112,7 @@ through the client and check its connection log for the `Corplink` proxy.
 
 ```bash
 make config                         # create or repair config.env
-make start                          # start the container and wait for the VPN
+make start                          # start the container and sign in on creation
 make status                         # supervised services
 make shell                          # shell inside the container
 make stop                           # stop the container and keep the saved login
@@ -104,7 +127,9 @@ make uninstall                      # clean up project resources and uninstall a
 With Docker, it also disables the restart policy so the container stays
 stopped after a Docker daemon restart. `make start` restores `--restart=always`
 after successfully starting the container. `make restart` runs `make stop`
-followed by `make start` if the stop succeeds.
+followed by `make start` if the stop succeeds. For an existing container,
+success means the container started. The VPN may still be connecting or
+may have failed.
 
 `make destroy` removes only the named managed container in the selected
 runtime and its Apple proxy LaunchAgent, if applicable. This clears its
@@ -200,9 +225,9 @@ If an unmanaged container from an older checkout already uses the same name,
 choose another `CONTAINER_NAME` or rename the old container before starting
 this one.
 
-An existing container keeps its image, company code and published address. If
-these differ from the current settings, `make start` reports the mismatch and
-leaves the container as it is. Restore the original setting or image to keep
+An existing container keeps its image, company code and published address.
+Before resuming a stopped container, `make start` checks these settings and
+leaves it stopped if they differ. Restore the original setting or image to keep
 the saved login. To apply the new settings, run `make destroy` and then
 `make start` with the same runtime and any other Make variable overrides.
 Recreating the container clears its saved login state.
@@ -260,8 +285,8 @@ make install RUNTIME=container
 
 `make start` registers a separate proxy LaunchAgent. At login, the agent waits
 for the Apple container service to become ready, then starts the existing
-container. It also restarts the container if it exits. If Feilian asks for a new
-QR scan or verification, run `make start` from a terminal to complete it.
+container. It also restarts the container if it exits. If Feilian requires
+interactive sign-in again, run `make destroy` followed by `make start`.
 
 ### Upgrading Apple container
 

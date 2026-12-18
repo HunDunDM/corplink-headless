@@ -10,7 +10,7 @@ case "$action" in
     *)
         name=$3
         managed_label=$4
-        if [ "$action" = start ]; then
+        if [ "$action" = start ] || [ "$action" = build ]; then
             configured_image=$5
             shift 5
         fi
@@ -90,11 +90,31 @@ case "$runtime" in
     *) exit 2 ;;
 esac
 
+build_image() {
+    case "$runtime" in
+        docker) set -- docker build ;;
+        container) set -- container build --arch arm64 ;;
+    esac
+    run_runtime "$@" --build-arg GOPROXY="$build_goproxy" --label "$managed_label" -t "$configured_image" .
+}
+
+stop_apple_builder() {
+    if printf '%s\n' "$1" | grep -Fxq buildkit; then
+        run_runtime container builder stop
+    fi
+}
+
 case "$action:$runtime" in
+    build:*) build_image; exit ;;
     start:docker)
         all="$(docker_containers)"
-        id="$(printf '%s\n' "$all" | awk -v name="$name" '$2 == name { print $1 }')"
+        id="$(printf '%s\n' "$all" | awk -v name="$name" '(":" $2) == (":" name) { print $1 }')"
         if [ -n "$id" ]; then
+            running="$(run_runtime docker container inspect --format '{{.State.Running}}' "$id")"
+            if [ "$running" = true ]; then
+                echo "Container $name is already running."
+                exit 0
+            fi
             check_docker_container "$id"
             run_runtime docker start "$id"
             run_runtime docker update --restart=always "$id" >/dev/null
@@ -104,8 +124,6 @@ case "$action:$runtime" in
             echo "Container $name exists outside this project's management. Choose another CONTAINER_NAME or rename the existing container manually." >&2
             exit 1
         fi
-        log_runtime_command docker run --pull=never -d "$@"
-        exec docker run --pull=never -d "$@"
         ;;
     start:container)
         all="$(apple_containers)"
@@ -115,15 +133,48 @@ case "$action:$runtime" in
                 echo "Container $name is outside this project's management." >&2
                 exit 1
             fi
+            running="$(run_runtime container list --quiet)"
+            if printf '%s\n' "$running" | grep -Fxq -- "$name"; then
+                echo "Container $name is already running."
+                exit 0
+            fi
             check_apple_container "$details"
-        else
-            run_runtime container create "$@"
+            stop_apple_builder "$running"
+            exec sh ./scripts/apple-launch-agent.sh proxy-enable "$name" "$managed_label"
         fi
-        exec sh ./scripts/apple-launch-agent.sh proxy-enable "$name" "$managed_label"
         ;;
     stop:*|destroy:*|clean:*|uninstall:*) ;;
     *) exit 2 ;;
 esac
+
+if [ "$action" = start ]; then
+    if ! [ -t 0 ] || ! [ -t 1 ]; then
+        echo 'Run make start from an interactive terminal to create the container and sign in.' >&2
+        exit 1
+    fi
+    build_status=0
+    if ! run_runtime "$runtime" image inspect "$configured_image" >/dev/null 2>&1; then
+        build_image || build_status=$?
+    fi
+    if [ "$runtime" = container ]; then
+        running="$(run_runtime container list --quiet)"
+        stop_apple_builder "$running"
+    fi
+    [ "$build_status" = 0 ] || exit "$build_status"
+
+    case "$runtime" in
+        docker) run_runtime docker run --pull=never -d "$@" ;;
+        container)
+            run_runtime container create "$@"
+            sh ./scripts/apple-launch-agent.sh proxy-enable "$name" "$managed_label"
+            ;;
+    esac
+    if ! run_runtime "$runtime" exec -it "$name" /opt/Corplink/corplink-headless -wait-for-vpn; then
+        echo 'To retry sign-in, run make destroy, then make start. This clears the saved login.' >&2
+        exit 1
+    fi
+    exit 0
+fi
 
 cleanup_apple_containers() {
     case "$action" in
