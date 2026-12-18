@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"strings"
 	"testing"
@@ -189,6 +190,39 @@ func TestInitialVPNConnectionStatusDeadline(t *testing.T) {
 		}
 		if elapsed := time.Since(start); elapsed != time.Minute {
 			t.Errorf("elapsed time = %s, wanted 1 minute", elapsed)
+		}
+	})
+}
+
+func TestWaitExitLogsStatusChanges(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var output strings.Builder
+		defer log.SetOutput(log.Writer())
+		log.SetOutput(&output)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		states := []proto.VpnStatus{
+			proto.VpnStatus_Reasserting, proto.VpnStatus_Connecting,
+			proto.VpnStatus_Disconnecting, proto.VpnStatus_Disconnected,
+			proto.VpnStatus_Disconnected, proto.VpnStatus_Connected,
+		}
+		client := &vpnConnectionStub{status: func(_ context.Context, check int) (*proto.VpnStatusResponse, error) {
+			if check == 1 {
+				return nil, errors.New("RPC failed")
+			}
+			if check > len(states)+1 {
+				cancel()
+				return nil, ctx.Err()
+			}
+			return &proto.VpnStatusResponse{Data: &proto.VpnStatusInfo{Status: states[check-2]}}, nil
+		}}
+		if err := WaitExit().Execute(ctx, client); err != nil {
+			t.Fatal(err)
+		}
+		for _, message := range []string{"failed to get VPN status", "Reasserting", "Connecting", "Disconnecting", "VPN disconnected", "VPN connected"} {
+			if strings.Count(output.String(), message) != 1 {
+				t.Errorf("expected one %q in %q", message, output.String())
+			}
 		}
 	})
 }

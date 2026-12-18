@@ -41,18 +41,23 @@ func (s *connectState) connectVPN(ctx context.Context, cli State) (int32, error)
 }
 
 func GetVpnStatus(ctx context.Context, cli State) (bool, error) {
+	status, err := vpnStatus(ctx, cli)
+	return status == proto.VpnStatus_Connected, err
+}
+
+func vpnStatus(ctx context.Context, cli State) (proto.VpnStatus, error) {
 	resp, err := cli.GetVpnStatus(ctx, &proto.EmptyRequest{})
 	if err != nil {
-		return false, fmt.Errorf("failed to getVpnStatus: %w", rpcFailure{err})
+		return 0, fmt.Errorf("failed to getVpnStatus: %w", rpcFailure{err})
 	}
 	if resp.GetCode() != 0 {
-		return false, fmt.Errorf("GetVpnStatus rejected (%d)", resp.GetCode())
+		return 0, fmt.Errorf("GetVpnStatus rejected (%d)", resp.GetCode())
 	}
 	data := resp.GetData()
 	if data == nil {
-		return false, fmt.Errorf("failed to getVpnStatus: response has no VPN status data")
+		return 0, fmt.Errorf("failed to getVpnStatus: response has no VPN status data")
 	}
-	return data.GetStatus() == proto.VpnStatus_Connected, nil
+	return data.GetStatus(), nil
 }
 
 func (s *connectState) Execute(ctx context.Context, cli State) error {
