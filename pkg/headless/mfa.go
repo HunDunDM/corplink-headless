@@ -75,17 +75,15 @@ func callMFA(ctx context.Context, cli State, path string, body map[string]string
 }
 
 func completeMFA(ctx context.Context, cli State) (err error) {
-	session := startupSession(ctx)
-	if session == nil {
+	ui := interactionFrom(ctx)
+	if ui == nil {
 		return errors.New("run make start to complete VPN verification")
 	}
-	session.publish(startProgress, "VPN requires two-step verification.", nil)
+	ui.Notify("VPN requires two-step verification.")
 	// A background start can reach this point at macOS login. Wait for the
 	// terminal before sending a message or prompting the Feilian app.
-	for !session.watching.Load() {
-		if err := waitForPoll(ctx); err != nil {
-			return err
-		}
+	if err := ui.WaitForTerminal(ctx); err != nil {
+		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, mfaTimeout)
 	defer cancel()
@@ -122,7 +120,7 @@ func completeMFA(ctx context.Context, cli State) (err error) {
 			instruction := fmt.Sprintf("Verification method [%s] (Enter for %s): ", strings.Join(available, "/"), method)
 			prompt := instruction
 			for {
-				choice, err := session.prompt(ctx, startChooseMFA, prompt)
+				choice, err := ui.Choose(ctx, prompt)
 				if err != nil {
 					return err
 				}
@@ -137,18 +135,18 @@ func completeMFA(ctx context.Context, cli State) (err error) {
 			}
 		}
 		if method != "push" {
-			return verifyCode(ctx, cli, session, method)
+			return verifyCode(ctx, cli, ui, method)
 		}
-		err := confirmPush(ctx, cli, session)
+		err := confirmPush(ctx, cli, ui)
 		if status.Code(err) != codes.Unimplemented || len(available) == 1 {
 			return err
 		}
 		available = slices.DeleteFunc(available, func(method string) bool { return method == "push" })
-		session.publish(startProgress, "Push is unavailable. Continue with a verification code.", nil)
+		ui.Notify("Push is unavailable. Continue with a verification code.")
 	}
 }
 
-func verifyCode(ctx context.Context, cli State, session *startSession, method string) error {
+func verifyCode(ctx context.Context, cli State, ui Interaction, method string) error {
 	instruction := "Enter the code from the Feilian app: "
 	switch method {
 	case "email":
@@ -172,7 +170,7 @@ func verifyCode(ctx context.Context, cli State, session *startSession, method st
 	prompt := instruction
 	var lastRejection error
 	for attempts := 0; attempts < maxCodeAttempts; {
-		code, err := session.prompt(ctx, startEnterCode, prompt)
+		code, err := ui.ReadCode(ctx, prompt)
 		if err != nil {
 			return err
 		}
@@ -207,21 +205,21 @@ func verifyCode(ctx context.Context, cli State, session *startSession, method st
 	return fmt.Errorf("verification failed after %d attempts: %w", maxCodeAttempts, lastRejection)
 }
 
-func confirmPush(ctx context.Context, cli State, session *startSession) error {
+func confirmPush(ctx context.Context, cli State, ui Interaction) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	stream, err := cli.SendPushConfirm(ctx, &proto.PushConfirmRequest{Scene: vpnMFAScene})
 	if err != nil {
-		return fmt.Errorf("could not start push verification: %w", err)
+		return fmt.Errorf("could not start push verification: %w", rpcFailure{err})
 	}
 	for {
 		response, err := stream.Recv()
 		if err != nil {
-			return fmt.Errorf("push verification did not complete: %w", err)
+			return fmt.Errorf("push verification did not complete: %w", rpcFailure{err})
 		}
 		switch code := response.GetCode(); code {
 		case 0:
-			session.publish(startProgress, "Approve the sign-in in the Feilian app.", nil)
+			ui.Notify("Approve the sign-in in the Feilian app.")
 		case 1:
 			return nil
 		case 2:

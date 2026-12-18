@@ -42,7 +42,7 @@ type startReply struct {
 	Value string
 }
 
-type startSessionKey struct{}
+const maxReplyBytes = 512
 
 // The daemon keeps the current QR code or MFA prompt available for a terminal
 // that attaches or reattaches after login has already started.
@@ -56,9 +56,33 @@ type startSession struct {
 	watching       atomic.Bool
 }
 
-func startupSession(ctx context.Context) *startSession {
-	session, _ := ctx.Value(startSessionKey{}).(*startSession)
-	return session
+func (s *startSession) Notify(message string) {
+	s.publish(startProgress, message, nil)
+}
+
+func (s *startSession) WaitForTerminal(ctx context.Context) error {
+	for !s.watching.Load() {
+		if err := waitForPoll(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *startSession) Choose(ctx context.Context, prompt string) (string, error) {
+	return s.prompt(ctx, startChooseMFA, prompt)
+}
+
+func (s *startSession) ReadCode(ctx context.Context, prompt string) (string, error) {
+	return s.prompt(ctx, startEnterCode, prompt)
+}
+
+func (s *startSession) Connected(check func(context.Context) (bool, error)) <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.checkConnected = check
+	s.publishLocked(startConnected, "VPN connected.", nil)
+	return s.reconnect
 }
 
 func (s *startSession) publish(phase startPhase, message string, reply chan string) {
@@ -127,7 +151,7 @@ func ServeStart(ctx context.Context, run func(context.Context) error) error {
 			go session.serve(ctx, conn)
 		}
 	}()
-	err = run(context.WithValue(ctx, startSessionKey{}, session))
+	err = run(WithInteraction(ctx, session))
 	if err != nil && ctx.Err() == nil {
 		session.publish(startFailed, err.Error(), nil)
 		// Leave the result available if the daemon failed before make start attached.
@@ -142,9 +166,9 @@ func ServeStart(ctx context.Context, run func(context.Context) error) error {
 }
 
 func (s *startSession) serve(ctx context.Context, conn net.Conn) {
-	defer conn.Close()
 	encoder := json.NewEncoder(conn)
 	if !s.watching.CompareAndSwap(false, true) {
+		defer conn.Close()
 		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		_ = encoder.Encode(startUpdate{Phase: startFailed, Message: "Another make start is already following the login."})
 		return
@@ -160,7 +184,7 @@ func (s *startSession) serve(ctx context.Context, conn net.Conn) {
 	go func() {
 		defer cancel()
 		scanner := bufio.NewScanner(conn)
-		scanner.Buffer(make([]byte, 512), 512)
+		scanner.Buffer(make([]byte, maxReplyBytes), maxReplyBytes)
 		for scanner.Scan() {
 			if ctx.Err() != nil {
 				return
@@ -267,7 +291,6 @@ func WaitForVPN(ctx context.Context) error {
 		}
 	}()
 	stdin := bufio.NewReader(os.Stdin)
-	encoder := json.NewEncoder(conn)
 	var replies <-chan terminalReply
 	for {
 		select {
@@ -334,7 +357,14 @@ func WaitForVPN(ctx context.Context) error {
 				return fmt.Errorf("could not read terminal input: %w", result.err)
 			}
 			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			if err := encoder.Encode(result.reply); err != nil {
+			data, err := json.Marshal(result.reply)
+			if err != nil {
+				return err
+			}
+			if len(data)+1 > maxReplyBytes {
+				return errors.New("verification input too long. Run make start again to retry")
+			}
+			if _, err := conn.Write(append(data, '\n')); err != nil {
 				return fmt.Errorf("could not send verification input: %w", err)
 			}
 		}

@@ -18,9 +18,11 @@ func Connect() Step {
 func (s *connectState) listVPN(ctx context.Context, cli State) error {
 	resp, err := cli.GetVpnList(ctx, &proto.EmptyRequest{})
 	if err != nil {
-		return fmt.Errorf("failed to connectVPN: %w", err)
+		return fmt.Errorf("failed to list VPNs: %w", rpcFailure{err})
 	}
-	log.Printf("VPN list: %s", resp)
+	if resp.GetCode() != 0 {
+		return fmt.Errorf("GetVpnList rejected (%d)", resp.GetCode())
+	}
 	return nil
 }
 
@@ -30,10 +32,10 @@ func (s *connectState) connectVPN(ctx context.Context, cli State) (int32, error)
 		Mode:   cli.GetVPNMode(),
 	})
 	if err != nil {
-		return 0, fmt.Errorf("failed to connectVPN: %w", err)
+		return 0, fmt.Errorf("failed to connectVPN: %w", rpcFailure{err})
 	}
 	if resp.GetCode() != 0 {
-		return resp.GetCode(), fmt.Errorf("failed to connectVPN: %s (%d)", resp.GetMessage(), resp.GetCode())
+		return resp.GetCode(), fmt.Errorf("ConnectVpn rejected (%d)", resp.GetCode())
 	}
 	return 0, nil
 }
@@ -41,10 +43,10 @@ func (s *connectState) connectVPN(ctx context.Context, cli State) (int32, error)
 func GetVpnStatus(ctx context.Context, cli State) (bool, error) {
 	resp, err := cli.GetVpnStatus(ctx, &proto.EmptyRequest{})
 	if err != nil {
-		return false, fmt.Errorf("failed to getVpnStatus: %w", err)
+		return false, fmt.Errorf("failed to getVpnStatus: %w", rpcFailure{err})
 	}
 	if resp.GetCode() != 0 {
-		return false, fmt.Errorf("failed to getVpnStatus: %s", resp.GetMessage())
+		return false, fmt.Errorf("GetVpnStatus rejected (%d)", resp.GetCode())
 	}
 	data := resp.GetData()
 	if data == nil {
@@ -69,8 +71,8 @@ func (s *connectState) Execute(ctx context.Context, cli State) error {
 		if err := completeMFA(ctx, cli); err != nil {
 			return fmt.Errorf("VPN verification failed: %w", err)
 		}
-		if session := startupSession(ctx); session != nil {
-			session.publish(startProgress, "Verification complete. Connecting VPN…", nil)
+		if ui := interactionFrom(ctx); ui != nil {
+			ui.Notify("Verification complete. Connecting VPN…")
 		}
 	}
 
@@ -86,7 +88,7 @@ func (s *connectState) Execute(ctx context.Context, cli State) error {
 		if connected, err := GetVpnStatus(ctx, cli); err != nil {
 			return fmt.Errorf("failed to get VPN status: %w", err)
 		} else if connected {
-			log.Printf("%s VPN connected, company code: %s", time.Now().Format(time.DateTime), cli.GetCompanyCode())
+			log.Print("VPN connected")
 			return nil
 		}
 	}

@@ -21,6 +21,7 @@ const CorplinkServerAddr = "127.0.0.1:31055"
 
 type Client struct {
 	proto.CorpLinkClient
+	conn          *grpc.ClientConn
 	token         Token
 	companyCode   string
 	companyDomain *url.URL
@@ -41,7 +42,7 @@ func NewClient(
 	if debug {
 		opts = append(opts, grpc.WithChainUnaryInterceptor(unaryClientLoggerInterceptor))
 	}
-	conn, err := grpc.NewClient(CorplinkServerAddr, opts...)
+	conn, err := grpc.NewClient(addr, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create gRPC connection: %w", err)
 	}
@@ -49,12 +50,15 @@ func NewClient(
 
 	return &Client{
 		CorpLinkClient: cli,
+		conn:           conn,
 		token:          token,
 		companyCode:    companyCode,
 		vpnServerID:    vpnServerID,
 		vpnMode:        vpnMode,
 	}, nil
 }
+
+func (c *Client) Close() error { return c.conn.Close() }
 
 func withRPCTimeout(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -76,11 +80,11 @@ func (c *Client) GetVPNMode() proto.VpnMode {
 
 func (c *Client) SetCompanyDomain(companyDomain string) error {
 	if c.companyDomain != nil {
-		return fmt.Errorf("company domain is set: %s", c.companyDomain.String())
+		return errors.New("company domain already set")
 	}
 	baseUrl, err := url.Parse(companyDomain)
 	if err != nil {
-		return fmt.Errorf("failed to parse company domain: %w", err)
+		return errors.New("invalid company domain")
 	}
 	q := baseUrl.Query()
 	for k, v := range clientQuery() {
@@ -140,16 +144,8 @@ func (c *Client) Run(ctx context.Context) error {
 		"corplink-token": c.token.CorplinkToken,
 	})
 	ctx = metadata.NewOutgoingContext(ctx, md)
-	session := startupSession(ctx)
+	ui := interactionFrom(ctx)
 	monitor := &waitExit{}
-	if session != nil {
-		monitor.reconnect = session.reconnect
-		session.mu.Lock()
-		session.checkConnected = func(ctx context.Context) (bool, error) {
-			return GetVpnStatus(metadata.NewOutgoingContext(ctx, md), c)
-		}
-		session.mu.Unlock()
-	}
 
 	for {
 		if err := Login().Execute(ctx, c); err != nil {
@@ -158,8 +154,8 @@ func (c *Client) Run(ctx context.Context) error {
 			}
 			return fmt.Errorf("login failed: %w", err)
 		}
-		if session != nil {
-			session.publish(startProgress, "Connecting VPN…", nil)
+		if ui != nil {
+			ui.Notify("Connecting VPN…")
 		}
 		if err := Connect().Execute(ctx, c); err != nil {
 			if ctx.Err() == nil {
@@ -167,8 +163,10 @@ func (c *Client) Run(ctx context.Context) error {
 			}
 			break
 		}
-		if session != nil {
-			session.publish(startConnected, "VPN connected.", nil)
+		if ui != nil {
+			monitor.reconnect = ui.Connected(func(ctx context.Context) (bool, error) {
+				return GetVpnStatus(metadata.NewOutgoingContext(ctx, md), c)
+			})
 		}
 		if err := monitor.Execute(ctx, c); errors.Is(err, errReconnectVPN) {
 			c.companyDomain = nil

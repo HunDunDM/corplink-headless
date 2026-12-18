@@ -150,7 +150,7 @@ func TestConnectVPNWithVerification(t *testing.T) {
 			},
 		}}
 		done := make(chan error, 1)
-		go func() { done <- Connect().Execute(context.WithValue(ctx, startSessionKey{}, session), client) }()
+		go func() { done <- Connect().Execute(WithInteraction(ctx, session), client) }()
 
 		decoder, encoder := json.NewDecoder(terminal), json.NewEncoder(terminal)
 		for _, code := range []string{"000000", "012345"} {
@@ -220,5 +220,18 @@ func TestGetVpnStatusMissingData(t *testing.T) {
 	connected, err := GetVpnStatus(t.Context(), client)
 	if connected || err == nil || !strings.Contains(err.Error(), "no VPN status data") {
 		t.Fatalf("GetVpnStatus() = %t, %v, expected a missing status error", connected, err)
+	}
+}
+
+type rejectedVPNList struct{ vpnConnectionStub }
+
+func (*rejectedVPNList) GetVpnList(context.Context, *proto.EmptyRequest, ...grpc.CallOption) (*proto.VpnListResponse, error) {
+	return &proto.VpnListResponse{Code: 403, Message: "sensitive"}, nil
+}
+
+func TestVPNListRejection(t *testing.T) {
+	err := Connect().Execute(t.Context(), &rejectedVPNList{})
+	if err == nil || !strings.Contains(err.Error(), "403") || strings.Contains(err.Error(), "sensitive") {
+		t.Fatalf("unexpected list failure: %v", err)
 	}
 }

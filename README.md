@@ -36,6 +36,10 @@ Running `make start` again uses the saved login and prompts only for steps that
 Feilian requires. If you close the terminal during sign-in, run `make start`
 again to resume. Use `make stop` to stop the container.
 
+Each sign-in attempt has a ten-minute deadline. Unscanned QR codes refresh
+after one minute. Once scanned, confirm on the phone within the remaining
+sign-in time. Three consecutive transient RPC failures stop polling.
+
 In Apple container mode, `make start` stops the running BuildKit VM before
 starting the proxy. The builder and its cache stay available for the next build.
 
