@@ -16,8 +16,10 @@ case "$1 $2" in
         case "$*" in
             'container ls --all --quiet --filter ancestor=sha256:project')
                 if [ "${image_in_use:-0}" = 1 ]; then echo unrelated-container; fi ;;
+            'container ls --all --quiet --filter ancestor=sha256:another') ;;
             *)
-                if [ "${existing_container:-0}" = 1 ]; then echo 'container-id corplink'; fi ;;
+                if [ "${existing_container:-0}" = 1 ]; then echo 'container-id corplink'; fi
+                if [ "${other_resources:-0}" = 1 ]; then echo 'another-id another-container'; fi ;;
         esac
         ;;
     'container inspect')
@@ -31,7 +33,8 @@ case "$1 $2" in
         esac
         ;;
     'image ls')
-        printf '%s\n' 'corplink-headless:local' 'user-alias:manual' 'legacy:local'
+        printf '%s\n' 'corplink-headless:local' 'user-alias:manual' 'legacy:local' 'shared:local'
+        if [ "${other_resources:-0}" = 1 ]; then echo 'another-image:local'; fi
         ;;
     'image inspect')
         if [ "$4" = '{{.Id}}' ]; then
@@ -39,8 +42,15 @@ case "$1 $2" in
             exit 0
         fi
         case "$5" in
-            corplink-headless:local|user-alias:manual) echo 'sha256:project|true|docker.io/library/corplink-headless:local' ;;
+            corplink-headless:local|user-alias:manual)
+                if [ "${legacy_default:-0}" = 1 ]; then
+                    echo 'sha256:project|true|'
+                else
+                    echo 'sha256:project|true|docker.io/library/corplink-headless:local'
+                fi ;;
             legacy:local) echo 'sha256:legacy|true|' ;;
+            shared:local) echo 'sha256:shared|false|' ;;
+            another-image:local) echo 'sha256:another|true|another-image:local' ;;
             *) exit 1 ;;
         esac
         ;;
@@ -50,6 +60,9 @@ case "$1 $2" in
         ;;
     'start container-id') echo started >> "$resource_log" ;;
     'stop container-id') echo stopped >> "$resource_log" ;;
+    'rm container-id') echo removed-container >> "$resource_log" ;;
+    'stop another-id') echo stopped-another >> "$resource_log" ;;
+    'rm another-id') echo removed-another >> "$resource_log" ;;
     'update --restart=always'|'update --restart=no') printf '%s\n' "$2" >> "$resource_log" ;;
     *) echo "Unexpected Docker command: $*" >&2; exit 1 ;;
 esac
@@ -63,7 +76,7 @@ destroy() {
 
 : > "$resource_log"
 destroy
-test "$(cat "$resource_log")" = "$(printf '%s\n' corplink-headless:local legacy:local)"
+test "$(cat "$resource_log")" = corplink-headless:local
 
 : > "$resource_log"
 if image_in_use=1 destroy 2> "$test_dir/errors"; then
@@ -71,9 +84,29 @@ if image_in_use=1 destroy 2> "$test_dir/errors"; then
     exit 1
 fi
 grep -Fq 'corplink-headless:local is in use by another container' "$test_dir/errors"
-test "$(cat "$resource_log")" = legacy:local
+test ! -s "$resource_log"
 
 echo 'Local resource cleanup preserves user aliases and images in use.'
+
+clean() {
+    PATH="$test_dir:$PATH" sh "$repo_root/scripts/local-resources.sh" clean docker \
+        io.github.overvenus.corplink-headless.managed=true
+}
+
+: > "$resource_log"
+existing_container=1 other_resources=1 clean
+test "$(cat "$resource_log")" = "$(printf '%s\n' stopped removed-container stopped-another removed-another corplink-headless:local another-image:local)"
+
+: > "$resource_log"
+legacy_default=1 clean
+test "$(cat "$resource_log")" = corplink-headless:local
+
+: > "$resource_log"
+image_in_use=1 clean 2> "$test_dir/errors"
+grep -Fq 'corplink-headless:local is in use by another container' "$test_dir/errors"
+test ! -s "$resource_log"
+
+echo 'Clean finds project resources across names and preserves aliases and images in use.'
 
 start() {
     PATH="$test_dir:$PATH" existing_container=1 DEVICE_HOSTNAME=ubuntu PROXY_BIND=127.0.0.1 \

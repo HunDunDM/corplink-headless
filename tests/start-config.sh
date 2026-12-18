@@ -1,0 +1,146 @@
+#!/bin/sh
+set -eu
+
+repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+python3 - "$repo_root" <<'PY'
+import errno
+import os
+import pty
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+repo = Path(sys.argv[1])
+
+
+def run_interactive(root, env, args, answers, *, succeeds=True):
+    master, slave = pty.openpty()
+    try:
+        with subprocess.Popen(
+            ["make", *args], cwd=root, env=env, stdin=slave, stdout=slave, stderr=slave,
+        ) as process:
+            os.close(slave)
+            os.write(master, answers)
+            try:
+                status = process.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                raise
+
+        output = b""
+        while True:
+            try:
+                chunk = os.read(master, 4096)
+            except OSError as error:
+                if error.errno != errno.EIO:
+                    raise
+                break
+            if not chunk:
+                break
+            output += chunk
+        output = output.decode()
+        assert (status == 0) == succeeds, output
+        return output
+    finally:
+        os.close(master)
+
+
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    (root / "scripts").mkdir()
+    for path in ("Makefile", "config.env.example", "scripts/check-config.sh", "scripts/runtime-command.sh"):
+        shutil.copyfile(repo / path, root / path)
+
+    docker = root / "docker"
+    docker.write_text(
+        '#!/bin/sh\ncase "$1" in\n'
+        'info|image|exec) exit 0;;\n'
+        'build) printf "%s\\n" "$@" > docker-build;;\n'
+        '*) exit 1;;\nesac\n'
+    )
+    docker.chmod(0o755)
+    uname = root / "uname"
+    uname.write_text('#!/bin/sh\nprintf "%s\\n" "${TEST_PLATFORM:-Darwin}"\n')
+    uname.chmod(0o755)
+    (root / "scripts/install-runtime.sh").write_text(
+        '#!/bin/sh\nprintf "%s\\n" "$1" "$company_code" "$proxy_port" "$build_goproxy" > installed\n'
+    )
+    (root / "scripts/local-resources.sh").write_text(
+        '#!/bin/sh\n[ "$1" = start ] || exit 1\nprintf "%s\\n" "$company_code" > started-company\n'
+    )
+    (root / "scripts/clean.sh").write_text("#!/bin/sh\ntouch cleaned\n")
+
+    env = os.environ.copy()
+    for variable in ("MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES", "CORPLINK_CONFIGURED",
+                     "COMPANY_CODE", "RUNTIME", "GOPROXY", "PROXY_PORT"):
+        env.pop(variable, None)
+    env["PATH"] = f"{root}{os.pathsep}{env['PATH']}"
+    config = root / "config.env"
+
+    result = subprocess.run(["make", "install"], cwd=root, env=env, capture_output=True, timeout=15)
+    assert result.returncode != 0 and b"Run make config" in result.stderr, result.stderr
+    assert not config.exists() and not (root / "installed").exists()
+
+    subprocess.run(
+        ["make", "build", "RUNTIME=docker", "GOPROXY=direct"], cwd=root, env=env,
+        stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=15,
+    )
+    assert "GOPROXY=direct" in (root / "docker-build").read_text().splitlines()
+    assert not config.exists()
+
+    output = run_interactive(root, env, ["install"], b"example\nfixture-company\n65536\n\nbogus\ndocker\n2\n")
+    assert "auto (Apple container)" in output
+    assert "from 1 to 65535" in output and "Choose a runtime" in output
+    assert (root / "installed").read_text().splitlines() == [
+        "docker", "fixture-company", "8888", "https://goproxy.cn,direct",
+    ]
+    saved = config.read_text()
+    assert {
+        "# IMAGE=corplink-headless:local", "# CONTAINER_NAME=corplink-headless",
+        "# DEVICE_HOSTNAME=ubuntu", "# PROXY_BIND=127.0.0.1",
+    } <= set(saved.splitlines())
+    subprocess.run(["make", "config"], cwd=root, env=env, check=True, timeout=15)
+    assert config.read_text() == saved
+    run_interactive(root, env, ["start"], b"\n")
+    assert (root / "started-company").read_text() == "fixture-company\n"
+
+    config.write_text(
+        "COMPANY_CODE=fixture-company\nRUNTIME=broken\nPROXY_PORT=0\n"
+        "GOPROXY=direct\n# keep this comment\nDEVICE_HOSTNAME=stock\nCONTAINER_NAME=local-proxy\n"
+        "this is not a Make assignment\n"
+    )
+    invalid = config.read_text()
+    subprocess.run(["make", "clean"], cwd=root, env=env, check=True, timeout=15)
+    assert (root / "cleaned").exists() and config.read_text() == invalid
+    run_interactive(root, env, ["config"], b"9000\n\x04", succeeds=False)
+    assert config.read_text() == invalid
+
+    run_interactive(root, env, ["install"], b"9000\n\n")
+    assert (root / "installed").read_text().splitlines() == [
+        "container", "fixture-company", "9000", "direct",
+    ]
+    repaired = config.read_text().splitlines()
+    assert "RUNTIME=auto" in repaired
+    assert {"# keep this comment", "DEVICE_HOSTNAME=stock", "CONTAINER_NAME=local-proxy"} <= set(repaired)
+
+    config.unlink()
+    output = run_interactive(
+        root, dict(env, TEST_PLATFORM="Linux"), ["install"], b"fixture-company\n\ncontainer\n\n\n",
+    )
+    assert "Runtime: auto (Docker), docker [auto]" in output
+    assert "Choose a runtime" in output
+    assert (root / "installed").read_text().splitlines() == [
+        "docker", "fixture-company", "8888", "https://proxy.golang.org,direct",
+    ]
+    assert "RUNTIME=auto" in config.read_text().splitlines()
+
+    config.unlink()
+    output = run_interactive(
+        root, env, ["start", "RUNTIME=docker"], b"override-company\n\n\n\n",
+    )
+    assert "run: docker exec" in output
+    assert "RUNTIME=auto" in config.read_text().splitlines()
+    assert (root / "started-company").read_text() == "override-company\n"
+PY

@@ -164,7 +164,6 @@ case "$1:$(uname -s)" in
         if [ ! -f "$app_root/kernels/default.kernel-arm64" ]; then
             run_runtime container system kernel set --recommended --force
         fi
-        sh ./scripts/apple-launch-agent.sh runtime-remove
         ;;
     container:*)
         echo 'Apple container requires Apple silicon and macOS 26 or later.' >&2

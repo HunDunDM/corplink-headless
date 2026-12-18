@@ -13,20 +13,24 @@ With the default `RUNTIME=auto`, the same commands work on both platforms.
   before starting the project, or follow the [Docker setup](#docker-on-macos)
   to use Docker mode.
 
-Copy `config.env.example` to `config.env` and replace `COMPANY_CODE=example` with
-your company code. Use unquoted `KEY=value` assignments. If `config.env` is
-missing, `make start` creates it and prompts you to edit it before continuing.
+After updating this checkout, run `make clean` once before `make start` to
+[rebuild from the updated source](#daily-operations). The new container will
+need a fresh Feilian login.
 
 ```bash
+make install
 make start
 ```
 
+`make install` opens the configuration wizard on a new checkout before installing
+the selected engine. Run `make config` to set up the configuration separately.
 `make start` and `make restart` require an interactive terminal for both input
 and output. `make start` builds the image if needed, starts the container, and
-follows its sign-in. Scan the QR code with the Feilian app if it appears.
-If your company requires VPN verification, approve the push in the app
-or enter the requested code in the same terminal. When the VPN is connected,
-the command returns and the proxy continues running in the background.
+follows its sign-in. Scan the QR code
+with the Feilian app if it appears. If your company requires VPN verification,
+approve the push in the app or enter the requested code in the same terminal.
+When the VPN is connected, the command returns and the proxy continues running
+in the background.
 
 Running `make start` again uses the saved login and prompts only for steps that
 Feilian requires. If you close the terminal during sign-in, run `make start`
@@ -65,9 +69,9 @@ function main(config) {
 }
 ```
 
-Set `port` to the host's `PROXY_PORT` from `config.env`. Replace the example
-domains and subnet with destinations that need the VPN. Remove any rules you
-don't need. `DOMAIN-SUFFIX` matches the domain and its subdomains.
+If you change `PROXY_PORT` in `config.env`, use the same port in the profile.
+Replace the example domains and subnet with destinations that need the VPN.
+`DOMAIN-SUFFIX` matches the domain and its subdomains.
 `no-resolve` skips DNS lookups for the subnet rule.
 
 The first matching rule wins. Keep these rules ahead of broader `DIRECT`
@@ -77,12 +81,14 @@ through the client and check its connection log for the `Corplink` proxy.
 ## Daily operations
 
 ```bash
+make config                         # create or repair config.env
 make start                          # start the container and wait for the VPN
 make status                         # supervised services
 make shell                          # shell inside the container
 make stop                           # stop the container and keep the saved login
 make restart                        # stop, then start with the saved login
 make upgrade                        # upgrade Apple container or show Docker Desktop instructions
+make clean                          # remove project resources and old startup entries across local engines
 make destroy                        # remove the container and locally built images
 make uninstall                      # clean up project resources and uninstall an empty macOS engine
 ```
@@ -93,12 +99,21 @@ stopped after a Docker daemon restart. `make start` restores `--restart=always`
 after successfully starting the container. `make restart` runs `make stop`
 followed by `make start` if the stop succeeds.
 
+`make clean` checks the local Docker engine and, on macOS, Apple container.
+It uses project labels to find containers and unused build images, so it works
+even after the container name, image tag, or `RUNTIME` changes. For older
+images without a recorded build reference, it recognizes the historical
+default tag `corplink-headless:local`. Removing a container clears its saved
+Feilian login. On macOS it also removes the project's Apple container
+LaunchAgents, even when that engine is stopped.
+If an engine is unavailable, start it and rerun `make clean` to remove its
+containers and images. Docker cleanup uses the active local Unix socket.
+
 With Apple container, `make stop` removes the proxy LaunchAgent even if the
-container has already been deleted. `make uninstall` removes this project's
-containers and images in the selected runtime, plus the project's proxy
-LaunchAgents in Apple container mode. It then lists any remaining containers
-and images, as well as persistent volumes in Apple container mode, with
-commands you can run to remove individual resources.
+container has already been deleted. `make uninstall` runs `make clean` first
+and then handles uninstallation for the selected runtime. It lists remaining
+containers and images, as well as persistent volumes in Apple container mode,
+with commands you can run to remove individual resources.
 Run only the commands for resources you no longer use, then rerun
 `make uninstall` while the selected engine is still available. The Apple
 BuildKit VM and base images are shared with other projects and are left for
@@ -107,12 +122,12 @@ manual removal.
 For a Docker builder managed by Buildx, use `docker buildx ls` to find the
 builder and `docker buildx rm BUILDER` to remove its registration and container.
 
-On macOS, with an empty engine and no volumes, Apple container mode removes the
-legacy engine LaunchAgent, stops the engine, and uninstalls the running
-installation. Both Homebrew and official `.pkg` uninstalls delete the default
-Apple container data directory, including service images, BuildKit caches, and
-kernels, and remove user settings. For Homebrew, `make uninstall` also
-unregisters the login service. For the official `.pkg`, it calls Apple's
+On macOS, with an empty engine and no volumes, Apple container mode stops the
+engine and uninstalls the running installation. Both Homebrew and official
+`.pkg` uninstalls delete the default Apple container data directory, including
+service images, BuildKit caches, and kernels, and remove user settings.
+For Homebrew, `make uninstall` also unregisters the login service.
+For the official `.pkg`, it calls Apple's
 uninstaller with `-d`.
 An engine using a custom data directory requires manual cleanup.
 Docker mode disables Docker Desktop login startup and removes its cask when the
@@ -121,6 +136,23 @@ uninstall preserves Docker Desktop's local data files and shared Docker CLI
 configuration.
 
 ## Configuration
+
+`make config` asks for the Feilian company code, proxy port (default `8888`),
+runtime (default `auto`), and Go module proxy (default `proxy.golang.org`, with
+`goproxy.cn` as the second choice). Commands that use the configuration run the
+same check before operating. The wizard fills missing or invalid settings,
+keeps valid values, and saves `config.env` before the command continues. Edit
+`config.env` with unquoted `KEY=value` assignments to change valid settings or
+set a custom `GOPROXY`.
+
+New files include the optional settings from `config.env.example` as comments.
+A command-line `RUNTIME` applies to that invocation. The wizard saves the
+runtime you select for future commands.
+
+For automation, provide a valid `config.env` before running configured
+commands. `make clean` and `make test` work independently of the file.
+A non-interactive `make build` can also use defaults and Make variable
+overrides in a checkout without `config.env`.
 
 Set `PROXY_PORT` in `config.env` to change the shared host port for HTTP and
 SOCKS5. Leave `PROXY_BIND` at its default of `127.0.0.1` for local access.
@@ -138,8 +170,9 @@ Docker names the container `CONTAINER_NAME` (default `corplink-headless`).
 Apple container uses `DEVICE_HOSTNAME.CONTAINER_NAME` (default
 `ubuntu.corplink-headless`). Keep `DEVICE_HOSTNAME` (default `ubuntu`) stable
 when recreating a container because Feilian can use it to derive the device ID.
-If a container from an older checkout already uses the same name, choose
-another `CONTAINER_NAME` or rename the old container before starting this one.
+If an unmanaged container from an older checkout already uses the same name,
+choose another `CONTAINER_NAME` or rename the old container before starting
+this one.
 
 An existing container keeps its image, company code and published address. If
 these differ from the current settings, `make start` reports the mismatch and
@@ -168,10 +201,9 @@ For Docker Desktop, open the app and complete its first-run setup. In
 computer**. If the CLI is missing from `PATH`, check the CLI tools location
 under **Settings > Advanced** and open a new terminal.
 
-Set `RUNTIME=docker` in `config.env` for subsequent project commands. Once the
-engine is running, `make start` creates or resumes the proxy and sets its
-restart policy. In Docker mode, `make upgrade` directs you to **Check for
-updates** in Docker Desktop.
+Set `RUNTIME=docker` with the configuration wizard or in `config.env` to use
+Docker on subsequent runs. Once the engine is running, use `make start`. In Docker mode,
+`make upgrade` directs you to **Check for updates** in Docker Desktop.
 
 ## Apple container on macOS
 
@@ -192,9 +224,9 @@ needs to install one. For Homebrew installations, it pins the installed
 version and registers the engine for macOS login startup. It reuses a healthy,
 registered service.
 Once the engine is ready, it installs the recommended Linux kernel if the
-default kernel is missing. For an existing `.pkg` installation, follow the
-[migration steps](#switching-from-the-previous-pkg-setup) to enable Homebrew
-service management.
+default kernel is missing. If Apple container was installed outside Homebrew,
+follow the [migration steps](#switching-to-homebrew) to enable Homebrew service
+management.
 
 ```bash
 make install RUNTIME=container
@@ -228,23 +260,30 @@ bundles. New containers use the updated default.
 If the Homebrew upgrade fails, the command attempts to restore the previous
 pin and running state using the installed formula.
 
-### Switching from the previous `.pkg` setup
+### Switching to Homebrew
 
-With the old service running, stop the proxy using the same project
-configuration you used to start it. Remove the previous project's runtime
-LaunchAgent and use Apple's `-k` option to keep the user data.
+For Apple's official `.pkg` installation, stop the proxy using the same
+project configuration you used to start it. Then stop the engine and run
+Apple's uninstaller with `-k` to keep the Apple container data directory.
 
 ```bash
-make stop
-sh ./scripts/apple-launch-agent.sh runtime-remove
+make stop RUNTIME=container
 container system stop
 /usr/local/bin/uninstall-container.sh -k
 ```
 
-Run `make install RUNTIME=container` to install `container` with Homebrew and
-register its login startup.
-The existing kernel stays with your user data. Run `make start` to resume
-the proxy and register its LaunchAgent with the Homebrew CLI path.
+For other non-Homebrew installations, use the uninstall procedure provided by
+the installer.
+
+After the old installation has been removed, run the following command to
+install Apple container with Homebrew and register it for login startup.
+
+```bash
+make install RUNTIME=container
+```
+
+Run `make start RUNTIME=container` to resume the proxy and register its
+LaunchAgent with the Homebrew CLI path.
 
 ### Hostname and device ID
 
@@ -254,8 +293,8 @@ uses the guest's DMI UUID for its device ID when available. Otherwise, it
 derives part of the ID from the hostname.
 
 If an earlier checkout created a container named `ubuntu`, use that checkout
-to stop it and remove its proxy LaunchAgent before switching. The new ID
-selects a separate container with its own login state.
+to stop it before switching. The new ID selects a separate container with
+its own login state.
 
 ### Networking
 
@@ -274,7 +313,7 @@ application headers are retained. HTTPS CONNECT traffic remains encrypted.
 
 Run `make test` with Docker available to check the shared proxy port, header
 filtering and local lifecycle scripts. Run `mise exec go@1.27.4 -- go test ./...`
-to check VPN connection polling and error handling.
+to check VPN connection polling, error handling, and verification-code retries.
 
 ## Acknowledgments
 

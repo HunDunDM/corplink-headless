@@ -78,13 +78,6 @@ case "$*" in
 esac
 SH
 
-cat > "$test_dir/scripts/apple-launch-agent.sh" <<'SH'
-#!/bin/sh
-[ "${allow_pkg_removal:-0}:$*" = '1:runtime-remove' ] && exit 0
-echo 'Unexpected Apple login item removal' >&2
-exit 90
-SH
-
 cat > "$test_dir/osascript" <<'SH'
 #!/bin/sh
 echo 'Unexpected Docker Desktop login item removal' >&2
@@ -176,7 +169,7 @@ touch "$test_dir/pkg/receipt"
 
 uninstall_pkg() (
     cd "$test_dir"
-    allow_pkg_removal=1 HOME="$test_dir" XDG_CONFIG_HOME="$test_dir/xdg" PATH="$test_dir:$PATH" \
+    HOME="$test_dir" XDG_CONFIG_HOME="$test_dir/xdg" PATH="$test_dir:$PATH" \
         sh ./scripts/uninstall-runtime.sh container 0
 )
 

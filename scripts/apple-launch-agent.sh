@@ -11,8 +11,28 @@ label_prefix=io.github.overvenus.corplink-headless
 agents_dir="$HOME/Library/LaunchAgents"
 domain="gui/$(id -u)"
 
+remove_agent() {
+    agent_job="$domain/$1"
+    agent_plist="$agents_dir/$1.plist"
+    if run_runtime /bin/launchctl print "$agent_job" >/dev/null 2>&1; then
+        run_runtime /bin/launchctl bootout "$agent_job" || return 1
+    fi
+    if [ -e "$agent_plist" ] || [ -L "$agent_plist" ]; then
+        run_runtime rm -f "$agent_plist"
+    fi
+}
+
 case "$action" in
-    runtime-remove) label="$label_prefix.ac" ;; # Cleanup for installations from older checkouts.
+    clean)
+        status=0
+        remove_agent "$label_prefix.ac" || status=1
+        for plist in "$agents_dir/$label_prefix.proxy."*.plist; do
+            [ -f "$plist" ] || [ -L "$plist" ] || continue
+            label=${plist##*/}
+            remove_agent "${label%.plist}" || status=1
+        done
+        exit "$status"
+        ;;
     proxy-enable|proxy-remove)
         case "$name" in
             ''|*[!a-zA-Z0-9_.-]*|[_.-]*) echo 'Invalid Apple container name.' >&2; exit 1 ;;
@@ -25,16 +45,9 @@ esac
 plist="$agents_dir/$label.plist"
 job="$domain/$label"
 
-unload_agent() {
-    if run_runtime /bin/launchctl print "$job" >/dev/null 2>&1; then
-        run_runtime /bin/launchctl bootout "$job"
-    fi
-}
-
-if [ "$action" != proxy-enable ]; then
-    unload_agent
-    run_runtime rm -f "$plist"
-    exit
+if [ "$action" = proxy-remove ]; then
+    remove_agent "$label"
+    exit 0
 fi
 
 cli="$(command -v container)"
@@ -42,12 +55,17 @@ case "$cli" in
     /*) ;;
     *) echo 'Apple container must be available through an absolute PATH entry.' >&2; exit 1 ;;
 esac
-saved_cli=''
-if [ -f "$plist" ]; then
+if [ -e "$plist" ] || [ -L "$plist" ]; then
     saved_cli="$(/usr/bin/plutil -extract ProgramArguments.4 raw -expect string -o - "$plist" 2>/dev/null)" || saved_cli=''
-fi
-
-if [ "$saved_cli" != "$cli" ]; then
+    if ! [ "$saved_cli" -ef "$cli" ]; then
+        echo "Proxy LaunchAgent $label uses another Apple container CLI. Run make clean before starting again." >&2
+        exit 1
+    fi
+else
+    if run_runtime /bin/launchctl print "$job" >/dev/null 2>&1; then
+        echo "Proxy LaunchAgent $label is loaded without its plist. Run make clean before starting again." >&2
+        exit 1
+    fi
     mkdir -p "$agents_dir"
     stage_dir="$(mktemp -d "$agents_dir/.corplink-agent.XXXXXX")"
     trap 'rm -f "$stage_dir/job.plist"; rmdir "$stage_dir"' EXIT
@@ -90,7 +108,6 @@ done'
         arg_index=$((arg_index + 1))
     done
     /usr/bin/plutil -lint "$staged" >/dev/null
-    unload_agent
     run_runtime mv "$staged" "$plist"
 fi
 

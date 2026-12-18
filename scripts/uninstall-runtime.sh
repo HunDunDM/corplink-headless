@@ -214,7 +214,6 @@ EOF
             fi
         fi
 
-        sh ./scripts/apple-launch-agent.sh runtime-remove
         if [ "$installation" = brew ]; then
             run_runtime brew services stop container
         fi

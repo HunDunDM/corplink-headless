@@ -2,3 +2,4 @@ _tools
 corplink-headless
 .codex
 /config.env
+/.config.env.*
