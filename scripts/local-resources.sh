@@ -10,12 +10,13 @@ case "$action" in
     *)
         name=$3
         managed_label=$4
-        configured_image=$5
-        shift 5
+        if [ "$action" = start ]; then
+            configured_image=$5
+            shift 5
+        fi
         ;;
 esac
 managed_key=${managed_label%%=*}
-image_ref_key=${managed_key%.managed}.image-ref
 
 apple_value() {
     printf '%s\n' "$1" | /usr/bin/plutil -extract "$2" raw -o - -
@@ -25,25 +26,14 @@ apple_xml() {
     printf '%s\n' "$1" | /usr/bin/plutil -extract "$2" xml1 -o - -
 }
 
-apple_label() {
-    label_xml="$(apple_xml "$1" "$2" 2>/dev/null)" || return 1
-    printf '%s\n' "$label_xml" | /usr/bin/xmllint --xpath "string(/plist/dict/key[.=\"$3\"]/following-sibling::*[1][self::string])" -
+apple_array_size() {
+    printf '%s\n' "$1" | /usr/bin/plutil -extract "$2" raw -expect array -o - -
 }
 
 apple_managed() {
-    [ "$(apple_label "$1" "$2" "$managed_key")" = true ]
-}
-
-normalized_image_ref() {
-    image_ref=$1
-    image_ref=${image_ref#index.docker.io/}
-    image_ref=${image_ref#docker.io/}
-    image_ref=${image_ref#library/}
-    case "${image_ref##*/}" in
-        *:*) ;;
-        *) image_ref=$image_ref:latest ;;
-    esac
-    printf '%s\n' "$image_ref"
+    label_xml="$(apple_xml "$1" "$2" 2>/dev/null)" || return 1
+    owned="$(printf '%s\n' "$label_xml" | /usr/bin/xmllint --xpath "string(/plist/dict/key[.=\"$managed_key\"]/following-sibling::*[1][self::string])" -)" || return 1
+    [ "$owned" = true ]
 }
 
 docker_containers() {
@@ -198,27 +188,15 @@ $all
 EOF
 }
 
-cleanup_image_ref() {
-    if [ "$1" = "$2" ]; then return 0; fi
-    build_tag=$3
-    if [ "$action" = clean ] && [ -z "$build_tag" ]; then
-        # The default tag used before local builds recorded their image-ref.
-        build_tag=corplink-headless:local
-    fi
-    [ -n "$build_tag" ] && [ "$(normalized_image_ref "$1")" = "$(normalized_image_ref "$build_tag")" ]
-}
-
 cleanup_docker_images() {
     removal_failed=0
     images="$(run_runtime docker image ls --all --no-trunc --filter "label=$managed_label" \
         --format '{{if eq .Tag "<none>"}}{{.ID}}{{else}}{{.Repository}}:{{.Tag}}{{end}}')" || return 1
     while IFS= read -r image; do
         [ -n "$image" ] || continue
-        details="$(run_runtime docker image inspect --format "{{.Id}}|{{index .Config.Labels \"$managed_key\"}}|{{index .Config.Labels \"$image_ref_key\"}}" "$image")" || return 1
+        details="$(run_runtime docker image inspect --format "{{.Id}}|{{index .Config.Labels \"$managed_key\"}}" "$image")" || return 1
         image_id=${details%%|*}
-        labels=${details#*|}
-        [ "${labels%%|*}" = true ] || continue
-        cleanup_image_ref "$image" "$image_id" "${labels#*|}" || continue
+        [ "${details#*|}" = true ] || continue
         dependent="$(run_runtime docker container ls --all --quiet --filter "ancestor=$image_id")" || return 1
         if [ -n "$dependent" ]; then
             echo "Image $image is in use by another container." >&2
@@ -235,6 +213,10 @@ EOF
 cleanup_apple_images() {
     removal_failed=0
     images="$(run_runtime container image list --format json)" || return 1
+    # plutil needs a key path to count the top-level array. A failed lookup
+    # must not be mistaken for the end of the inventory or its variants.
+    images="{\"images\":$images}"
+    image_count="$(apple_array_size "$images" images)" || return 1
     remaining="$(apple_containers)" || return 1
     referenced_digests="$(while IFS= read -r id; do
         [ -n "$id" ] || continue
@@ -245,18 +227,18 @@ $remaining
 EOF
     )" || return 1
     index=0
-    while image="$(apple_value "$images" "$index.configuration.name" 2>/dev/null)"; do
-        image_index=$index
+    while [ "$index" -lt "$image_count" ]; do
+        image_index=images.$index
         index=$((index + 1))
+        image="$(apple_value "$images" "$image_index.configuration.name")" || return 1
         variant=0
         digests="$(apple_value "$images" "$image_index.configuration.descriptor.digest")" || return 1
-        # Deleting a reference removes all its variants. Keep a reference if
-        # any variant is unmanaged, an alias, or outside the cleanup scope.
-        while variant_digest="$(apple_value "$images" "$image_index.variants.$variant.digest" 2>/dev/null)"; do
+        # Deleting a reference removes all its variants. Every variant must be managed.
+        variant_count="$(apple_array_size "$images" "$image_index.variants")" || return 1
+        while [ "$variant" -lt "$variant_count" ]; do
             labels="$image_index.variants.$variant.config.config.Labels"
             apple_managed "$images" "$labels" || continue 2
-            build_ref="$(apple_label "$images" "$labels" "$image_ref_key")" || return 1
-            cleanup_image_ref "$image" '' "$build_ref" || continue 2
+            variant_digest="$(apple_value "$images" "$image_index.variants.$variant.digest")" || return 1
             digests="$(printf '%s\n%s' "$digests" "$variant_digest")"
             variant=$((variant + 1))
         done
@@ -280,7 +262,9 @@ case "$runtime" in
     container) cleanup_apple_containers ;;
 esac
 
-[ "$action" != stop ] || exit 0
+case "$action" in
+    stop|destroy) exit 0 ;;
+esac
 
 cleanup_status=0
 case "$runtime" in

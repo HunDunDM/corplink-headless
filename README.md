@@ -13,9 +13,9 @@ With the default `RUNTIME=auto`, the same commands work on both platforms.
   before starting the project, or follow the [Docker setup](#docker-on-macos)
   to use Docker mode.
 
-After updating this checkout, run `make clean` once before `make start` to
-[rebuild from the updated source](#daily-operations). The new container will
-need a fresh Feilian login.
+After updating this checkout, run `make build`, `make destroy`, then
+`make start` to [use the updated source](#daily-operations). The new
+container will need a fresh Feilian login.
 
 ```bash
 make install
@@ -95,8 +95,8 @@ make shell                          # shell inside the container
 make stop                           # stop the container and keep the saved login
 make restart                        # stop, then start with the saved login
 make upgrade                        # upgrade Apple container or show Docker Desktop instructions
-make clean                          # remove project resources and old startup entries across local engines
-make destroy                        # remove the container and locally built images
+make destroy                        # remove the selected container and keep images
+make clean                          # remove managed containers, unused images and startup entries across local engines
 make uninstall                      # clean up project resources and uninstall an empty macOS engine
 ```
 
@@ -106,19 +106,28 @@ stopped after a Docker daemon restart. `make start` restores `--restart=always`
 after successfully starting the container. `make restart` runs `make stop`
 followed by `make start` if the stop succeeds.
 
-`make clean` checks the local Docker engine and, on macOS, Apple container.
-It uses project labels to find containers and unused build images, so it works
-even after the container name, image tag, or `RUNTIME` changes. For older
-images without a recorded build reference, it recognizes the historical
-default tag `corplink-headless:local`. Removing a container clears its saved
-Feilian login. On macOS it also removes the project's Apple container
-LaunchAgents, even when that engine is stopped.
+`make destroy` removes only the named managed container in the selected
+runtime and its Apple proxy LaunchAgent, if applicable. This clears its
+saved login. The next `make start` reuses the image if available. Run
+`make build` **before** `make destroy` to update the image from source
+while keeping the existing container if the build fails.
+
+`make clean` works without `config.env`. It checks Docker on the active
+local Unix socket and, on macOS, Apple container. It removes all containers
+and unused images labeled `io.github.overvenus.corplink-headless.managed=true`,
+including older builds under other names. **Aliases and derived images or
+containers that inherit this label are also in scope.** Resources without
+the label are left alone. On macOS it also removes the project's Apple
+container LaunchAgents, even when that engine is stopped.
 If an engine is unavailable, start it and rerun `make clean` to remove its
-containers and images. Docker cleanup uses the active local Unix socket.
+containers and images.
 
 With Apple container, `make stop` removes the proxy LaunchAgent even if the
 container has already been deleted. `make uninstall` runs `make clean` first
-and then handles uninstallation for the selected runtime. It lists remaining
+and then cleans managed resources in the selected runtime before checking
+whether it can uninstall the engine. In Docker mode, `make destroy` and
+this second cleanup step also apply to a selected **remote** Docker engine.
+`make uninstall` lists remaining
 containers and images, as well as persistent volumes in Apple container mode,
 with commands you can run to remove individual resources.
 Run only the commands for resources you no longer use, then rerun

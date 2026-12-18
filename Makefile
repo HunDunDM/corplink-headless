@@ -1,6 +1,5 @@
 .DEFAULT_GOAL := build
-resource_label_prefix := io.github.overvenus.corplink-headless
-managed_label := $(resource_label_prefix).managed=true
+managed_label := io.github.overvenus.corplink-headless.managed=true
 runtime_command := . ./scripts/runtime-command.sh
 
 .PHONY: clean test
@@ -64,10 +63,9 @@ endif
 
 .PHONY: install upgrade build start stop restart status shell destroy uninstall
 
-build_image = run_runtime $(build_cmd) --build-arg GOPROXY="$$build_goproxy" --label "$(managed_label)" \
-	--label "$(resource_label_prefix).image-ref=$$IMAGE" -t "$$IMAGE" .
+build_image = run_runtime $(build_cmd) --build-arg GOPROXY="$$build_goproxy" --label "$(managed_label)" -t "$$IMAGE" .
 local_resources := sh ./scripts/local-resources.sh
-resource_args = "$(runtime)" "$$container_name" "$(managed_label)" "$$IMAGE"
+resource_args = "$(runtime)" "$$container_name" "$(managed_label)"
 ensure_terminal = [ -t 0 ] && [ -t 1 ] || { echo 'Run make $@ from an interactive terminal.' >&2; exit 1; }
 ensure_company_code = [ "$(origin COMPANY_CODE)" = environment ] && [ -n "$$company_code" ] || { echo 'Set COMPANY_CODE in config.env so it can be used on subsequent starts.' >&2; exit 1; }
 
@@ -97,7 +95,7 @@ start:
 		fi; \
 	fi; \
 	exit "$$build_status"
-	@$(local_resources) start $(resource_args) $(container_args)
+	@$(local_resources) start $(resource_args) "$$IMAGE" $(container_args)
 	@$(runtime_command); run_runtime $(runtime) exec -it "$$container_name" /opt/Corplink/corplink-headless -wait-for-vpn
 
 stop:
