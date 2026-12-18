@@ -20,22 +20,36 @@ func TestStartupPrompt(t *testing.T) {
 		server, terminal := net.Pipe()
 		defer server.Close()
 		defer terminal.Close()
-		session := &startSession{conn: server}
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
 		done := make(chan error, 1)
+		resume := make(chan struct{})
 		go func() {
-			code, err := session.ReadCode(ctx, "Enter code")
-			if err == nil && code != "012345" {
-				err = errors.New("accepted wrong reply")
-			}
-			if err == nil {
+			done <- runWithTerminal(ctx, server, func(ctx context.Context) error {
+				session := interactionFrom(ctx)
+				code, err := session.ReadCode(ctx, "Enter code")
+				if err != nil {
+					return err
+				}
+				if code != "012345" {
+					return errors.New("accepted wrong reply")
+				}
 				session.Connected()
-			}
-			done <- err
+				if session.RequireTerminal() == nil {
+					return errors.New("terminal retained after login")
+				}
+				select {
+				case <-resume:
+				case <-ctx.Done():
+				}
+				return ctx.Err()
+			})
 		}()
 		var update startUpdate
 		decoder := json.NewDecoder(terminal)
+		if err := decoder.Decode(&update); err != nil || update.Phase != startProgress {
+			t.Fatalf("initial update = %+v, err = %v", update, err)
+		}
 		if err := decoder.Decode(&update); err != nil || update.Phase != startEnterCode || update.ID == 0 {
 			t.Fatalf("prompt = %+v, err = %v", update, err)
 		}
@@ -48,11 +62,39 @@ func TestStartupPrompt(t *testing.T) {
 		if err := decoder.Decode(&update); err != nil || update.Phase != startConnected {
 			t.Fatalf("result = %+v, err = %v", update, err)
 		}
+		terminal.Close()
+		synctest.Wait()
+		close(resume)
 		if err := <-done; err != nil {
 			t.Fatal(err)
 		}
-		if session.RequireTerminal() == nil {
-			t.Fatal("terminal retained after login")
+	})
+}
+
+func TestTerminalLossCancelsPendingSignIn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server, terminal := net.Pipe()
+		defer terminal.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			done <- runWithTerminal(ctx, server, func(ctx context.Context) error {
+				interactionFrom(ctx).Notify("Waiting for approval")
+				<-ctx.Done()
+				return ctx.Err()
+			})
+		}()
+		decoder := json.NewDecoder(terminal)
+		for range 2 {
+			var update startUpdate
+			if err := decoder.Decode(&update); err != nil || update.Phase != startProgress {
+				t.Fatalf("update = %+v, err = %v", update, err)
+			}
+		}
+		terminal.Close()
+		if err := <-done; !errors.Is(err, errTerminalLost) || ctx.Err() != nil {
+			t.Fatalf("sign-in returned %v, parent error = %v", err, ctx.Err())
 		}
 	})
 }

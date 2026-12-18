@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -42,10 +43,15 @@ type startReply struct {
 
 const maxReplyBytes = 512
 
+var errTerminalLost = errors.New("lost the sign-in terminal. Run make destroy, then make start")
+
 // One supervised client owns the VPN. Only its first launch has a terminal.
 type startSession struct {
-	conn net.Conn
-	id   uint64
+	conn      net.Conn
+	id        uint64
+	replies   chan startReply
+	cancel    context.CancelCauseFunc
+	connected atomic.Bool
 }
 
 func (s *startSession) RequireTerminal() error {
@@ -68,7 +74,9 @@ func (s *startSession) send(phase startPhase, message string) error {
 
 func (s *startSession) Notify(message string) {
 	if s.conn != nil {
-		_ = s.send(startProgress, message)
+		if err := s.send(startProgress, message); err != nil {
+			s.cancel(errTerminalLost)
+		}
 	}
 }
 
@@ -82,6 +90,8 @@ func (s *startSession) ReadCode(ctx context.Context, prompt string) (string, err
 
 func (s *startSession) Connected() {
 	if s.conn != nil {
+		// The terminal can close as soon as it receives the success message.
+		s.connected.Store(true)
 		_ = s.send(startConnected, "VPN connected.")
 		_ = s.conn.Close()
 		s.conn = nil
@@ -92,24 +102,36 @@ func (s *startSession) prompt(ctx context.Context, phase startPhase, message str
 	if err := s.send(phase, message); err != nil {
 		return "", err
 	}
-	conn := s.conn
-	stop := context.AfterFunc(ctx, func() { _ = conn.SetReadDeadline(time.Now()) })
-	defer stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case response := <-s.replies:
+			if response.ID == s.id {
+				return strings.TrimSpace(response.Value), nil
+			}
+		}
+	}
+}
+
+// Watch the socket even while the client is waiting for a QR scan or push.
+func (s *startSession) readReplies(ctx context.Context, conn net.Conn) {
 	scanner := bufio.NewScanner(conn)
 	scanner.Buffer(make([]byte, maxReplyBytes), maxReplyBytes)
 	for scanner.Scan() {
 		var response startReply
 		if err := json.Unmarshal(scanner.Bytes(), &response); err != nil {
-			return "", errors.New("invalid terminal reply")
+			break
 		}
-		if response.ID == s.id {
-			return strings.TrimSpace(response.Value), nil
+		select {
+		case s.replies <- response:
+		case <-ctx.Done():
+			return
 		}
 	}
-	if err := ctx.Err(); err != nil {
-		return "", err
+	if !s.connected.Load() {
+		s.cancel(errTerminalLost)
 	}
-	return "", errors.New("lost the sign-in terminal")
 }
 
 // The private socket directory persists in the container's writable layer.
@@ -137,10 +159,22 @@ func serveStart(ctx context.Context, path string, run func(context.Context) erro
 	if err != nil {
 		return fmt.Errorf("waiting for the first sign-in terminal: %w", err)
 	}
+	return runWithTerminal(ctx, conn, run)
+}
+
+func runWithTerminal(ctx context.Context, conn net.Conn, run func(context.Context) error) error {
 	defer conn.Close()
-	session := &startSession{conn: conn}
-	session.Notify("Signing in to Feilian…")
-	err = run(WithInteraction(ctx, session))
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	session := &startSession{conn: conn, replies: make(chan startReply), cancel: cancel}
+	go session.readReplies(ctx, conn)
+	if err := session.send(startProgress, "Signing in to Feilian…"); err != nil {
+		return errTerminalLost
+	}
+	err := run(WithInteraction(ctx, session))
+	if context.Cause(ctx) == errTerminalLost {
+		return errTerminalLost
+	}
 	if err != nil && ctx.Err() == nil && session.conn != nil {
 		_ = session.send(startFailed, err.Error())
 	}
@@ -228,7 +262,7 @@ func WaitForVPN(ctx context.Context) error {
 				return errors.New(update.Message)
 			case startChooseMFA, startEnterCode:
 				if !interactive {
-					return errors.New("VPN verification requires a terminal. Run make start interactively.")
+					return errors.New("VPN verification requires a terminal. Run make destroy, then make start interactively.")
 				}
 				if update.Phase == startEnterCode {
 					// Disable driver echo before the password reader shows its prompt.

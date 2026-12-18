@@ -138,7 +138,6 @@ func TestConnectVPNWithVerification(t *testing.T) {
 		defer cancel()
 		server, terminal := net.Pipe()
 		defer server.Close()
-		session := &startSession{conn: server}
 		defer terminal.Close()
 		if err := terminal.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
 			t.Fatal(err)
@@ -150,7 +149,11 @@ func TestConnectVPNWithVerification(t *testing.T) {
 			},
 		}}
 		done := make(chan error, 1)
-		go func() { done <- Connect().Execute(WithInteraction(ctx, session), client) }()
+		go func() {
+			done <- runWithTerminal(ctx, server, func(ctx context.Context) error {
+				return Connect().Execute(ctx, client)
+			})
+		}()
 
 		decoder, encoder := json.NewDecoder(terminal), json.NewEncoder(terminal)
 		for _, code := range []string{"000000", "012345"} {
