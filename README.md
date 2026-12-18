@@ -265,6 +265,8 @@ bundles. New containers use the updated default.
 
 If the Homebrew upgrade fails, the command attempts to restore the previous
 pin and running state using the installed formula.
+Upgrade requires a verifiable engine status. If the API server is registered
+but unresponsive, restore it or stop it explicitly before retrying.
 
 ### Switching to Homebrew
 

@@ -79,8 +79,10 @@ cat > "$test_dir/bin/container" <<'SH'
 set -eu
 case "$*" in
     'system status'*)
-        [ -f "$HOME/running" ] || exit 1
-        printf '{"paths":{"installRoot":"%s","appRoot":"%s/data"}}\n' "$HOME" "$HOME"
+        if [ "${status_error:-0}" = 1 ]; then echo '{"status":"not running"}'; exit 1; fi
+        if [ "${status_error:-0}" = 2 ]; then exit 64; fi
+        if [ ! -f "$HOME/running" ]; then echo '{"status":"unregistered"}'; exit 1; fi
+        printf '{"status":"running","paths":{"installRoot":"%s","appRoot":"%s/data"}}\n' "$HOME" "$HOME"
         ;;
     'system stop')
         echo 'container system stop' >> "$HOME/mutations"
@@ -88,6 +90,7 @@ case "$*" in
         ;;
     'system start --disable-kernel-install'|"system start --disable-kernel-install --app-root $HOME/data")
         echo 'container system start' >> "$HOME/mutations"
+        if [ "${start_error:-0}" = 1 ]; then exit 25; fi
         touch "$HOME/running"
         ;;
     'system kernel set --recommended --force')
@@ -111,6 +114,12 @@ test ! -s "$test_dir/commands"
 test ! -e "$test_dir/mutations"
 
 touch "$test_dir/running"
+for status_error in 1 2; do
+    if status_error=$status_error registered=false loaded=false runtime_command upgrade; then exit 1; fi
+    test ! -e "$test_dir/mutations"
+    test -f "$test_dir/running"
+done
+unset status_error
 runtime_command install
 runtime_command install
 test "$(cat "$test_dir/mutations")" = 'brew pin --formula container'
@@ -142,8 +151,11 @@ test -f "$test_dir/pinned"
 
 : > "$test_dir/mutations"
 rm "$test_dir/pinned" "$test_dir/running"
+if start_error=1 update_available=0 registered=false loaded=false runtime_command upgrade; then exit 1; fi
+test "$(cat "$test_dir/mutations")" = 'container system start'
+: > "$test_dir/mutations"
 registered=false loaded=false runtime_command upgrade
-test "$(cat "$test_dir/mutations")" = "$(printf '%s\n' 'container system stop' \
+test "$(cat "$test_dir/mutations")" = "$(printf '%s\n' \
     'brew upgrade --formula container' 'container system start' "$kernel_update" 'container system stop')"
 test ! -e "$test_dir/running"
 test ! -e "$test_dir/pinned"
