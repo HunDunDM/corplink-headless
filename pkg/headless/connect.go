@@ -86,7 +86,7 @@ func (s *connectState) Execute(ctx context.Context, cli State) error {
 	const maxStatusChecks = 60
 	for attempt := range maxStatusChecks {
 		if attempt > 0 {
-			if err := waitForPoll(ctx); err != nil {
+			if err := waitForPoll(ctx, time.Second); err != nil {
 				return fmt.Errorf("VPN connection did not complete: %w", err)
 			}
 		}

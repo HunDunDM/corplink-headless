@@ -193,7 +193,7 @@ func dialStart(ctx context.Context, path string) (net.Conn, error) {
 		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ECONNREFUSED) {
 			return nil, err
 		}
-		if err := waitForPoll(ctx); err != nil {
+		if err := waitForPoll(ctx, time.Second); err != nil {
 			return nil, err
 		}
 	}
