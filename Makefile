@@ -45,13 +45,14 @@ else
 $(error RUNTIME must be auto, docker, or container)
 endif
 
-.PHONY: install upgrade build test check-config start stop restart logs status shell destroy uninstall
+.PHONY: install upgrade build test check-config start stop restart status shell destroy uninstall
 
 build_image = run_runtime $(build_cmd) --build-arg GOPROXY="$$build_goproxy" --label "$(managed_label)" \
 	--label "$(resource_label_prefix).image-ref=$(IMAGE)" -t "$(IMAGE)" .
 runtime_command := . ./scripts/runtime-command.sh
 local_resources := sh ./scripts/local-resources.sh
 resource_args = "$(runtime)" "$(container_name)" "$(managed_label)" "$(IMAGE)"
+ensure_terminal = [ -t 0 ] && [ -t 1 ] || { echo 'Run make $@ from an interactive terminal.' >&2; exit 1; }
 
 build:
 	@$(runtime_command); $(ensure_runtime)
@@ -80,8 +81,10 @@ check-config:
 		exit 1; \
 	fi
 
-# Create a container or start the existing one with its login state.
-start: check-config
+# Start the container and follow its login until the VPN is connected.
+start:
+	@$(ensure_terminal)
+	@$(MAKE) --no-print-directory check-config
 	@$(runtime_command); $(ensure_runtime)
 	@$(runtime_command); build_status=0; \
 	if ! run_runtime $(runtime) image inspect "$(IMAGE)" >/dev/null 2>&1; then \
@@ -95,17 +98,15 @@ start: check-config
 	fi; \
 	exit "$$build_status"
 	@$(local_resources) start $(resource_args) $(container_args)
+	@$(runtime_command); run_runtime $(runtime) exec -it "$(container_name)" /opt/Corplink/corplink-headless -wait-for-vpn
 
 stop:
 	@$(local_resources) stop $(resource_args)
 
 restart:
+	@$(ensure_terminal)
 	@$(MAKE) stop
 	@$(MAKE) start
-
-# Watch login progress and the QR code.
-logs:
-	@$(runtime_command); run_runtime $(runtime) exec -it "$(container_name)" less -rf +F /var/log/corplink-headless/stdout.log
 
 status:
 	@$(runtime_command); run_runtime $(runtime) exec "$(container_name)" supervisorctl status

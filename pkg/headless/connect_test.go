@@ -2,7 +2,10 @@ package headless
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -16,6 +19,52 @@ type vpnConnectionStub struct {
 	State
 	status  func(context.Context, int) (*proto.VpnStatusResponse, error)
 	checked int
+}
+
+type mfaConnectionStub struct {
+	vpnConnectionStub
+	connects int
+	verified bool
+}
+
+func (s *mfaConnectionStub) ConnectVpn(context.Context, *proto.ConnectVpnRequest, ...grpc.CallOption) (*proto.CodeResponse, error) {
+	s.connects++
+	if s.connects == 1 {
+		return &proto.CodeResponse{Code: 3002}, nil
+	}
+	if !s.verified {
+		return nil, errors.New("ConnectVpn retried before verification succeeded")
+	}
+	return &proto.CodeResponse{}, nil
+}
+
+func (*mfaConnectionStub) Url(path string, queries map[string]string) (string, error) {
+	if path == "/api/mfa/type" && queries["mfa_scene"] != "vpn" {
+		return "", errors.New("VPN MFA query is missing its scene")
+	}
+	return path, nil
+}
+
+func (s *mfaConnectionStub) Http(_ context.Context, req *proto.HttpRequest, _ ...grpc.CallOption) (*proto.HttpResponse, error) {
+	switch req.GetUrl() {
+	case "/api/mfa/type":
+		return &proto.HttpResponse{Data: `{"code":0,"data":{"types":["otp"]}}`}, nil
+	case "/api/mfa/code/verify":
+		var body map[string]string
+		if err := json.Unmarshal([]byte(req.GetData()), &body); err != nil {
+			return nil, err
+		}
+		if req.GetMethod() != "POST" || body["mfa_scene"] != "vpn" || body["code_type"] != "otp" {
+			return nil, errors.New("incorrect VPN verification request")
+		}
+		if body["code"] != "012345" {
+			return &proto.HttpResponse{Data: `{"code":1005}`}, nil
+		}
+		s.verified = true
+		return &proto.HttpResponse{Data: `{"code":0}`}, nil
+	default:
+		return nil, fmt.Errorf("unexpected MFA endpoint %q", req.GetUrl())
+	}
 }
 
 func (*vpnConnectionStub) GetVpnList(context.Context, *proto.EmptyRequest, ...grpc.CallOption) (*proto.VpnListResponse, error) {
@@ -80,6 +129,48 @@ func TestInitialVPNConnection(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestConnectVPNWithVerification(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		session := &startSession{changed: make(chan struct{})}
+		session.publish(startProgress, "Connecting VPN", nil)
+		server, terminal := net.Pipe()
+		defer terminal.Close()
+		if err := terminal.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		go session.serve(ctx, server)
+
+		client := &mfaConnectionStub{vpnConnectionStub: vpnConnectionStub{
+			status: func(context.Context, int) (*proto.VpnStatusResponse, error) {
+				return &proto.VpnStatusResponse{Data: &proto.VpnStatusInfo{Status: proto.VpnStatus_Connected}}, nil
+			},
+		}}
+		done := make(chan error, 1)
+		go func() { done <- Connect().Execute(context.WithValue(ctx, startSessionKey{}, session), client) }()
+
+		decoder, encoder := json.NewDecoder(terminal), json.NewEncoder(terminal)
+		for _, code := range []string{"000000", "012345"} {
+			var update startUpdate
+			for update.Phase != startEnterCode {
+				if err := decoder.Decode(&update); err != nil {
+					t.Fatalf("waiting for verification prompt: %v", err)
+				}
+			}
+			if err := encoder.Encode(startReply{ID: update.ID, Value: code}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if !client.verified || client.connects != 2 || client.checked != 1 {
+			t.Fatalf("verified = %t, connection attempts = %d, status checks = %d", client.verified, client.connects, client.checked)
+		}
+	})
 }
 
 func TestInitialVPNConnectionStatusDeadline(t *testing.T) {

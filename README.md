@@ -19,15 +19,21 @@ missing, `make start` creates it and prompts you to edit it before continuing.
 
 ```bash
 make start
-make logs
 ```
 
-`make start` builds the local image if needed, then creates or resumes the
-container. On macOS in Apple container mode, it stops the running BuildKit VM
-after the build or when the image already exists, before starting the proxy.
-The builder and its cache stay available for the next build. Scan the QR code
-in the logs with the Feilian app. When you see
-`login success`, press Ctrl+C and then `q` to exit the log viewer.
+`make start` and `make restart` require an interactive terminal for both input
+and output. `make start` builds the image if needed, starts the container, and
+follows its sign-in. Scan the QR code with the Feilian app if it appears.
+If your company requires VPN verification, approve the push in the app
+or enter the requested code in the same terminal. When the VPN is connected,
+the command returns and the proxy continues running in the background.
+
+Running `make start` again uses the saved login and prompts only for steps that
+Feilian requires. If you close the terminal during sign-in, run `make start`
+again to resume. Use `make stop` to stop the container.
+
+In Apple container mode, `make start` stops the running BuildKit VM before
+starting the proxy. The builder and its cache stay available for the next build.
 
 Configure your client to use **HTTP or SOCKS5 at `127.0.0.1:8888`**. Docker and
 Apple container both publish the shared proxy port on the host's loopback
@@ -71,8 +77,7 @@ through the client and check its connection log for the `Corplink` proxy.
 ## Daily operations
 
 ```bash
-make start                          # create or resume the container
-make logs                           # scan the QR code, watch login
+make start                          # start the container and wait for the VPN
 make status                         # supervised services
 make shell                          # shell inside the container
 make stop                           # stop the container and keep the saved login
@@ -197,7 +202,8 @@ make install RUNTIME=container
 
 `make start` registers a separate proxy LaunchAgent. At login, the agent waits
 for the Apple container service to become ready, then starts the existing
-container. It also restarts the container if it exits.
+container. It also restarts the container if it exits. If Feilian asks for a new
+QR scan or verification, run `make start` from a terminal to complete it.
 
 ### Upgrading Apple container
 

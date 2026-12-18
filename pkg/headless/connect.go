@@ -24,18 +24,18 @@ func (s *connectState) listVPN(ctx context.Context, cli State) error {
 	return nil
 }
 
-func (s *connectState) connectVPN(ctx context.Context, cli State) error {
+func (s *connectState) connectVPN(ctx context.Context, cli State) (int32, error) {
 	resp, err := cli.ConnectVpn(ctx, &proto.ConnectVpnRequest{
 		Server: int32(cli.GetVPNServerID()), // -1 means auto
 		Mode:   cli.GetVPNMode(),
 	})
 	if err != nil {
-		return fmt.Errorf("failed to connectVPN: %w", err)
+		return 0, fmt.Errorf("failed to connectVPN: %w", err)
 	}
-	if resp.Code != 0 {
-		return fmt.Errorf("failed to connectVPN: %s", resp.Message)
+	if resp.GetCode() != 0 {
+		return resp.GetCode(), fmt.Errorf("failed to connectVPN: %s (%d)", resp.GetMessage(), resp.GetCode())
 	}
-	return nil
+	return 0, nil
 }
 
 func GetVpnStatus(ctx context.Context, cli State) (bool, error) {
@@ -54,15 +54,28 @@ func GetVpnStatus(ctx context.Context, cli State) (bool, error) {
 }
 
 func (s *connectState) Execute(ctx context.Context, cli State) error {
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-
 	if err := s.listVPN(ctx, cli); err != nil {
 		return fmt.Errorf("failed to listVPN: %w", err)
 	}
-	if err := s.connectVPN(ctx, cli); err != nil {
-		return fmt.Errorf("failed to connect: %w", err)
+	const maxMFARounds = 2
+	for rounds := 0; ; rounds++ {
+		code, err := s.connectVPN(ctx, cli)
+		if err == nil {
+			break
+		}
+		if code != mfaRequired || rounds == maxMFARounds {
+			return fmt.Errorf("failed to connect: %w", err)
+		}
+		if err := completeMFA(ctx, cli); err != nil {
+			return fmt.Errorf("VPN verification failed: %w", err)
+		}
+		if session := startupSession(ctx); session != nil {
+			session.publish(startProgress, "Verification complete. Connecting VPN…", nil)
+		}
 	}
+
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
 	const maxStatusChecks = 60
 	for attempt := range maxStatusChecks {
 		if attempt > 0 {

@@ -2,11 +2,16 @@ package headless
 
 import (
 	"context"
+	"errors"
 	"log"
 	"time"
 )
 
-type waitExit struct{}
+var errReconnectVPN = errors.New("reconnect VPN")
+
+type waitExit struct {
+	reconnect <-chan struct{}
+}
 
 func WaitExit() Step {
 	return &waitExit{}
@@ -19,6 +24,8 @@ func (s *waitExit) Execute(ctx context.Context, cli State) error {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-s.reconnect:
+			return errReconnectVPN
 		case <-ticker.C:
 			connected, err := GetVpnStatus(ctx, cli)
 			if ctx.Err() != nil {
