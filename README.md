@@ -60,6 +60,8 @@ starting the proxy. The builder and its cache stay available for the next build.
 Configure your client to use **HTTP or SOCKS5 at `127.0.0.1:8888`**. Docker and
 Apple container both publish the shared proxy port on the host's loopback
 interface by default. Only clients on the host can use this published address.
+3proxy uses Feilian's local DNS so split-domain names resolve to the virtual
+addresses routed through the VPN tunnel.
 
 ## Sign in again
 
