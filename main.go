@@ -43,13 +43,21 @@ func main() {
 		run = func(ctx context.Context) error { return headless.ServeStart(ctx, runClient) }
 	}
 	err := run(ctx)
-	if err != nil && !errors.Is(err, context.Canceled) {
-		log.Print(err)
-		if headless.IsTemporary(err) {
-			os.Exit(75) // EX_TEMPFAIL
-		}
-		os.Exit(1)
+	if err == nil || errors.Is(err, context.Canceled) {
+		return
 	}
+	log.Print(err)
+	os.Exit(exitCode(err))
+}
+
+func exitCode(err error) int {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return 0
+	}
+	if headless.IsTemporary(err) {
+		return 75 // EX_TEMPFAIL
+	}
+	return 1
 }
 
 func runClient(ctx context.Context) error {

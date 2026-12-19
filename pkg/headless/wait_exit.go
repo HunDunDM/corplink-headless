@@ -44,7 +44,10 @@ func (s *waitExit) Execute(ctx context.Context, cli State) error {
 			}
 			if err != nil {
 				log.Printf("failed to get VPN status: %s", err)
-				if s.recover && isTransientVPNError(err) {
+				if s.recover {
+					if !isTransientVPNError(err) {
+						return fmt.Errorf("VPN status is not recoverable: %w", err)
+					}
 					statusFailures++
 					if statusFailures >= maxVPNStatusFailures {
 						return fmt.Errorf("%w after %d consecutive failures: %v", errVPNStatusUnavailable, statusFailures, err)
