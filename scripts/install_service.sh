@@ -108,8 +108,13 @@ while true; do
   sleep 5
     if [[ -f /opt/Corplink/vpn.conf && -d /sys/class/net/utun ]]; then
         dns=\$(jq -r '.DNS[0] // empty' /opt/Corplink/vpn.conf 2>/dev/null)
-        [[ -n "\$dns" ]] || continue
-        printf -v resolv_conf 'nameserver %s\\nnameserver 114.114.114.114\\nnameserver 1.1.1.1\\n' "\$dns"
+        if [[ -n "\$dns" ]]; then
+            printf -v resolv_conf 'nameserver %s\\nnameserver 114.114.114.114\\nnameserver 1.1.1.1\\n' "\$dns"
+        else
+            printf -v resolv_conf '%s\\n' \\
+                'nameserver 114.114.114.114' \\
+                'nameserver 1.1.1.1'
+        fi
     else
         printf -v resolv_conf '%s\\n' \\
             'nameserver 114.114.114.114' \\
