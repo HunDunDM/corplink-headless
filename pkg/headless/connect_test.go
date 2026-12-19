@@ -557,3 +557,13 @@ func TestVPNRecoveryDoesNotRetryPermanentErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestTemporaryErrorClassification(t *testing.T) {
+	permanent := errors.New("login was rejected")
+	if IsTemporary(permanent) {
+		t.Fatal("permanent error was classified as temporary")
+	}
+	if !IsTemporary(markTemporary(permanent)) {
+		t.Fatal("temporary error was not classified as temporary")
+	}
+}

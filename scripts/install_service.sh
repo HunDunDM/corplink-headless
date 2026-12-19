@@ -78,8 +78,9 @@ EOF
 [program:corplink-headless]
 command=/opt/Corplink/corplink-headless -serve-start
 autostart=true
-; A failed sign-in needs a fresh container. Only restart on a crash.
-startsecs=0
+; Keep retrying short-lived failures, but let known sign-in failures stop cleanly.
+startsecs=1800
+startretries=5
 autorestart=unexpected
 exitcodes=0,1
 stderr_logfile=/var/log/corplink-headless/stderr.log

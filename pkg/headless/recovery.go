@@ -20,6 +20,23 @@ var vpnRecoveryDelays = [...]time.Duration{
 	60 * time.Second,
 }
 
+type temporaryError struct{ cause error }
+
+func (e temporaryError) Error() string { return e.cause.Error() }
+func (e temporaryError) Unwrap() error { return e.cause }
+
+func markTemporary(err error) error {
+	if err == nil {
+		return nil
+	}
+	return temporaryError{cause: err}
+}
+
+func IsTemporary(err error) bool {
+	var temporary temporaryError
+	return errors.As(err, &temporary)
+}
+
 func isTransientVPNError(err error) bool {
 	if err == nil {
 		return false
@@ -61,5 +78,5 @@ func recoverVPN(ctx context.Context, cli State) error {
 		}
 		log.Printf("VPN recovery attempt %d/%d failed: %s", attempt+1, len(vpnRecoveryDelays)+1, err)
 	}
-	return fmt.Errorf("VPN recovery failed after %d attempts: %w", len(vpnRecoveryDelays)+1, lastErr)
+	return markTemporary(fmt.Errorf("VPN recovery failed after %d attempts: %w", len(vpnRecoveryDelays)+1, lastErr))
 }

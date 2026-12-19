@@ -138,6 +138,12 @@ While the container is running, `make show-vpn-err` reads only
 `/var/log/corplink-headless/stderr.log`. Check it before `make destroy`
 removes the container.
 
+After login completes, a temporary client failure exits with `EX_TEMPFAIL` and
+Supervisor retries it up to five times while the process has not stayed up for
+30 minutes. QR, login and MFA failures use a normal error exit and are not
+restarted. Unexpected crashes use their own exit status and remain eligible
+for restart.
+
 `make stop` preserves the container's filesystem and Feilian login state.
 With Docker, it also disables the restart policy so the container stays
 stopped after a Docker daemon restart. `make start` restores `--restart=always`
