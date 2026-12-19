@@ -163,8 +163,20 @@ func (c *Client) Run(ctx context.Context) error {
 		if ui != nil {
 			ui.Connected()
 		}
-		if err := WaitExit().Execute(ctx, c); err != nil {
-			return fmt.Errorf("failed to monitor VPN: %w", err)
+		for {
+			err := waitExitAndRecover().Execute(ctx, c)
+			if err == nil {
+				break
+			}
+			if ctx.Err() != nil {
+				break
+			}
+			if !errors.Is(err, errVPNDisconnected) && !errors.Is(err, errVPNStatusUnavailable) {
+				return fmt.Errorf("failed to monitor VPN: %w", err)
+			}
+			if err := recoverVPN(ctx, c); err != nil {
+				return fmt.Errorf("failed to recover VPN: %w", err)
+			}
 		}
 	}
 
