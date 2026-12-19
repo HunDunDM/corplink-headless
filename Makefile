@@ -11,6 +11,8 @@ clean:
 
 test:
 	@set -e; $(runtime_command); \
+	mise exec -- golangci-lint fmt --diff; \
+	mise exec -- golangci-lint run --timeout=5m; \
 	for test_script in $(wildcard tests/*.sh); do \
 		run_runtime bash "$$test_script"; \
 	done

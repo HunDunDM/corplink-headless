@@ -59,6 +59,9 @@ install_runtime_artifacts() {
 }
 
 write_supervisor_programs() {
+	local script_dir
+	script_dir="$(dirname "${BASH_SOURCE[0]}")"
+
     # corplink-service
     mkdir -p /var/log/corplink/
     cat <<EOF >"${SUPERVISOR_CONF_DIR}/corplink.conf"
@@ -88,8 +91,6 @@ stdout_logfile=/var/log/corplink-headless/stdout.log
 priority=2
 EOF
 
-    local script_dir
-    script_dir="$(dirname "${BASH_SOURCE[0]}")"
     install -D -m 0644 "${script_dir}/3proxy.cfg" /etc/3proxy/3proxy.cfg
     cat <<EOF >"${SUPERVISOR_CONF_DIR}/3proxy.conf"
 [program:3proxy]
@@ -101,30 +102,8 @@ stderr_logfile=/var/log/supervisor/3proxy.err
 stdout_logfile=/var/log/supervisor/3proxy.log
 EOF
 
-    # Automatic fix dns
-    cat <<EOF >/usr/local/bin/fixdns.sh
-#!/bin/bash
-while true; do
-  sleep 5
-    if [[ -f /opt/Corplink/vpn.conf && -d /sys/class/net/utun ]]; then
-        dns=\$(jq -r '.DNS[0] // empty' /opt/Corplink/vpn.conf 2>/dev/null)
-        if [[ -n "\$dns" ]]; then
-            printf -v resolv_conf 'nameserver %s\\nnameserver 114.114.114.114\\nnameserver 1.1.1.1\\n' "\$dns"
-        else
-            printf -v resolv_conf '%s\\n' \\
-                'nameserver 114.114.114.114' \\
-                'nameserver 1.1.1.1'
-        fi
-    else
-        printf -v resolv_conf '%s\\n' \\
-            'nameserver 114.114.114.114' \\
-            'nameserver 1.1.1.1'
-    fi
-    cmp -s <(printf '%s' "\$resolv_conf") /etc/resolv.conf && continue
-    printf '%s' "\$resolv_conf" >/etc/resolv.conf
-done
-EOF
-    chmod +x /usr/local/bin/fixdns.sh
+    # Automatic DNS selection follows the VPN interface lifecycle.
+    install -D -m 0755 "${script_dir}/fixdns.sh" /usr/local/bin/fixdns.sh
     mkdir -p /var/log/fixdns/
     cat <<EOF >"${SUPERVISOR_CONF_DIR}/fixdns.conf"
 [program:fixdns]

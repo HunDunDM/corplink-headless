@@ -165,8 +165,8 @@ func TestConnectVPNWithVerification(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
 		server, terminal := net.Pipe()
-		defer server.Close()
-		defer terminal.Close()
+		defer func() { _ = server.Close() }()
+		defer func() { _ = terminal.Close() }()
 		if err := terminal.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
 			t.Fatal(err)
 		}

@@ -43,11 +43,10 @@ func main() {
 		run = func(ctx context.Context) error { return headless.ServeStart(ctx, runClient) }
 	}
 	err := run(ctx)
-	if err == nil || errors.Is(err, context.Canceled) {
-		return
+	if code := exitCode(err); code != 0 {
+		log.Print(err)
+		os.Exit(code)
 	}
-	log.Print(err)
-	os.Exit(exitCode(err))
 }
 
 func exitCode(err error) int {
@@ -86,7 +85,7 @@ func runClient(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer cli.Close()
+	defer func() { _ = cli.Close() }()
 	return cli.Run(ctx)
 }
 
