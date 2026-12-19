@@ -26,8 +26,10 @@ type vpnConnectionStub struct {
 
 type mfaConnectionStub struct {
 	vpnConnectionStub
-	connects int
-	verified bool
+	connects              int
+	lists                 int
+	verified              bool
+	postVerificationCodes []int32
 }
 
 func (s *mfaConnectionStub) ConnectVpn(context.Context, *proto.ConnectVpnRequest, ...grpc.CallOption) (*proto.CodeResponse, error) {
@@ -38,6 +40,9 @@ func (s *mfaConnectionStub) ConnectVpn(context.Context, *proto.ConnectVpnRequest
 	if !s.verified {
 		return nil, errors.New("ConnectVpn retried before verification succeeded")
 	}
+	if index := s.connects - 2; index < len(s.postVerificationCodes) {
+		return &proto.CodeResponse{Code: s.postVerificationCodes[index]}, nil
+	}
 	return &proto.CodeResponse{}, nil
 }
 
@@ -46,6 +51,11 @@ func (*mfaConnectionStub) Url(path string, queries map[string]string) (string, e
 		return "", errors.New("VPN MFA query is missing its scene")
 	}
 	return path, nil
+}
+
+func (s *mfaConnectionStub) GetVpnList(context.Context, *proto.EmptyRequest, ...grpc.CallOption) (*proto.VpnListResponse, error) {
+	s.lists++
+	return &proto.VpnListResponse{}, nil
 }
 
 func (s *mfaConnectionStub) Http(_ context.Context, req *proto.HttpRequest, _ ...grpc.CallOption) (*proto.HttpResponse, error) {
@@ -165,7 +175,7 @@ func TestConnectVPNWithVerification(t *testing.T) {
 			status: func(context.Context, int) (*proto.VpnStatusResponse, error) {
 				return &proto.VpnStatusResponse{Data: &proto.VpnStatusInfo{Status: proto.VpnStatus_Connected}}, nil
 			},
-		}}
+		}, postVerificationCodes: []int32{vpnListNotReady}}
 		done := make(chan error, 1)
 		go func() {
 			done <- runWithTerminal(ctx, server, func(ctx context.Context) error {
@@ -192,8 +202,95 @@ func TestConnectVPNWithVerification(t *testing.T) {
 		if err := <-done; err != nil {
 			t.Fatal(err)
 		}
-		if !client.verified || client.connects != 2 || client.checked != 1 {
-			t.Fatalf("verified = %t, connection attempts = %d, status checks = %d", client.verified, client.connects, client.checked)
+		if !client.verified || client.connects != 3 || client.lists != 2 || client.checked != 1 {
+			t.Fatalf("verified = %t, connection attempts = %d, list queries = %d, status checks = %d", client.verified, client.connects, client.lists, client.checked)
+		}
+	})
+}
+
+type connectRetryStub struct {
+	vpnConnectionStub
+	connectCodes []int32
+	connects     int
+	lists        int
+	started      chan struct{}
+}
+
+func (s *connectRetryStub) GetVpnList(context.Context, *proto.EmptyRequest, ...grpc.CallOption) (*proto.VpnListResponse, error) {
+	s.lists++
+	return &proto.VpnListResponse{}, nil
+}
+
+func (s *connectRetryStub) ConnectVpn(context.Context, *proto.ConnectVpnRequest, ...grpc.CallOption) (*proto.CodeResponse, error) {
+	if s.started != nil {
+		close(s.started)
+		s.started = nil
+	}
+	code := int32(0)
+	if s.connects < len(s.connectCodes) {
+		code = s.connectCodes[s.connects]
+	}
+	s.connects++
+	return &proto.CodeResponse{Code: code}, nil
+}
+
+func connectedImmediately(_ context.Context, _ int) (*proto.VpnStatusResponse, error) {
+	return &proto.VpnStatusResponse{Data: &proto.VpnStatusInfo{Status: proto.VpnStatus_Connected}}, nil
+}
+
+func TestConnectVPNRetriesWhenVPNListIsNotReady(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		codes     []int32
+		wantErr   string
+		wantCalls int
+		wantLists int
+		wantWait  time.Duration
+	}{
+		{name: "ready after two retries", codes: []int32{vpnListNotReady, vpnListNotReady, 0}, wantCalls: 3, wantLists: 3, wantWait: 10 * time.Second},
+		{name: "exhausted", codes: []int32{vpnListNotReady, vpnListNotReady, vpnListNotReady, vpnListNotReady, vpnListNotReady}, wantErr: "ConnectVpn rejected (20210032)", wantCalls: 5, wantLists: 5, wantWait: 30 * time.Second},
+		{name: "non transient rejection", codes: []int32{21021000}, wantErr: "ConnectVpn rejected (21021000)", wantCalls: 1, wantLists: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				client := &connectRetryStub{connectCodes: tc.codes}
+				client.status = connectedImmediately
+				start := time.Now()
+				err := Connect().Execute(t.Context(), client)
+				if tc.wantErr == "" && err != nil {
+					t.Fatalf("Execute() error = %v", err)
+				}
+				if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+					t.Fatalf("Execute() error = %v, wanted %q", err, tc.wantErr)
+				}
+				if client.connects != tc.wantCalls || client.lists != tc.wantLists {
+					t.Fatalf("connects=%d lists=%d, wanted connects=%d lists=%d", client.connects, client.lists, tc.wantCalls, tc.wantLists)
+				}
+				if elapsed := time.Since(start); elapsed != tc.wantWait {
+					t.Errorf("elapsed time = %s, wanted %s", elapsed, tc.wantWait)
+				}
+			})
+		})
+	}
+}
+
+func TestConnectVPNRetryStopsWhenContextIsCanceled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		started := make(chan struct{})
+		client := &connectRetryStub{connectCodes: []int32{vpnListNotReady}, started: started}
+		go func() {
+			<-started
+			cancel()
+		}()
+		done := make(chan error, 1)
+		go func() {
+			done <- (&connectState{}).connectVPNWithRetry(ctx, client)
+		}()
+		synctest.Wait()
+		if err := <-done; !errors.Is(err, context.Canceled) || client.connects != 1 {
+			t.Fatalf("err=%v connects=%d", err, client.connects)
 		}
 	})
 }

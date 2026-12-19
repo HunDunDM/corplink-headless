@@ -13,6 +13,20 @@ import (
 
 type connectState struct{}
 
+const (
+	// Feilian can report that its VPN probe has not completed yet immediately
+	// after login. The service needs a little time to populate the list before
+	// ConnectVpn can succeed.
+	vpnListNotReady = 20210032
+)
+
+var vpnListRetryDelays = [...]time.Duration{
+	5 * time.Second,
+	5 * time.Second,
+	10 * time.Second,
+	10 * time.Second,
+}
+
 func Connect() Step {
 	return &connectState{}
 }
@@ -58,6 +72,44 @@ func (s *connectState) connectVPN(ctx context.Context, cli State) (int32, error)
 	return 0, nil
 }
 
+func (s *connectState) connectVPNWithRetry(ctx context.Context, cli State) error {
+	const maxMFARounds = 2
+	mfaRounds := 0
+	for retry := 0; ; {
+		code, err := s.connectVPN(ctx, cli)
+		if err == nil {
+			return nil
+		}
+		if code == mfaRequired && mfaRounds < maxMFARounds {
+			mfaRounds++
+			if err := completeMFA(ctx, cli); err != nil {
+				return fmt.Errorf("VPN verification failed: %w", err)
+			}
+			if ui := interactionFrom(ctx); ui != nil {
+				ui.Notify("Verification complete. Connecting VPN…")
+			}
+			continue
+		}
+		if code != vpnListNotReady || retry == len(vpnListRetryDelays) {
+			return fmt.Errorf("failed to connect: %w", err)
+		}
+
+		delay := vpnListRetryDelays[retry]
+		retry++
+		log.Printf("VPN list is not ready (%d), retrying connection in %s (%d/%d)", code, delay, retry, len(vpnListRetryDelays))
+		if err := waitForPoll(ctx, delay); err != nil {
+			return fmt.Errorf("failed to connect: %w", err)
+		}
+		resp, err := getVPNList(ctx, cli)
+		if err != nil {
+			return fmt.Errorf("failed to refresh VPN list: %w", err)
+		}
+		if resp.GetCode() != 0 {
+			return fmt.Errorf("GetVpnList rejected (%d)", resp.GetCode())
+		}
+	}
+}
+
 func GetVpnStatus(ctx context.Context, cli State) (bool, error) {
 	status, err := vpnStatus(ctx, cli)
 	return status == proto.VpnStatus_Connected, err
@@ -86,21 +138,8 @@ func (s *connectState) Execute(ctx context.Context, cli State) error {
 	if resp.GetCode() != 0 {
 		return fmt.Errorf("GetVpnList rejected (%d)", resp.GetCode())
 	}
-	const maxMFARounds = 2
-	for rounds := 0; ; rounds++ {
-		code, err := s.connectVPN(ctx, cli)
-		if err == nil {
-			break
-		}
-		if code != mfaRequired || rounds == maxMFARounds {
-			return fmt.Errorf("failed to connect: %w", err)
-		}
-		if err := completeMFA(ctx, cli); err != nil {
-			return fmt.Errorf("VPN verification failed: %w", err)
-		}
-		if ui := interactionFrom(ctx); ui != nil {
-			ui.Notify("Verification complete. Connecting VPN…")
-		}
+	if err := s.connectVPNWithRetry(ctx, cli); err != nil {
+		return err
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)

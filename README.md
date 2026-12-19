@@ -41,10 +41,11 @@ successfully without checking the VPN. If the container is stopped, it starts
 with its saved login in the background. Neither case prompts for verification
 or waits for VPN connectivity. Use `make stop` to stop the container.
 
-While Feilian restores a saved session, VPN list queries can time out or
-temporarily fail. The client retries each such query after 2 seconds and
-then 4 seconds. Use `make show-vpn-err` to check the retries and connection
-status before recreating the container.
+Immediately after a new login, Feilian may still be probing its VPN nodes.
+When it reports that the VPN list is not ready, the client refreshes the list
+and retries the connection after 5, 5, 10 and 10 seconds. After those four
+attempts it reports the failure. Use `make show-vpn-err` to check the retries
+and connection status before recreating the container.
 
 **Sign-in is interactive only once per container.** If sign-in is interrupted
 or the VPN stops working, [recreate the container](#sign-in-again).
