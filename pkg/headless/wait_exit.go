@@ -2,22 +2,37 @@ package headless
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"time"
 
 	"github.com/overvenus/corplink-headless/pkg/proto"
 )
 
-type waitExit struct{}
+const maxVPNStatusFailures = 3
+
+var (
+	errVPNDisconnected      = fmt.Errorf("VPN disconnected")
+	errVPNStatusUnavailable = fmt.Errorf("VPN status temporarily unavailable")
+)
+
+type waitExit struct {
+	recover bool
+}
 
 func WaitExit() Step {
 	return &waitExit{}
+}
+
+func waitExitAndRecover() Step {
+	return &waitExit{recover: true}
 }
 
 func (s *waitExit) Execute(ctx context.Context, cli State) error {
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	previous := proto.VpnStatus_Connected
+	statusFailures := 0
 	for {
 		select {
 		case <-ctx.Done():
@@ -29,8 +44,15 @@ func (s *waitExit) Execute(ctx context.Context, cli State) error {
 			}
 			if err != nil {
 				log.Printf("failed to get VPN status: %s", err)
+				if s.recover && isTransientVPNError(err) {
+					statusFailures++
+					if statusFailures >= maxVPNStatusFailures {
+						return fmt.Errorf("%w after %d consecutive failures: %v", errVPNStatusUnavailable, statusFailures, err)
+					}
+				}
 				continue
 			}
+			statusFailures = 0
 			if status == previous {
 				continue
 			}
@@ -38,6 +60,9 @@ func (s *waitExit) Execute(ctx context.Context, cli State) error {
 			switch status {
 			case proto.VpnStatus_Disconnected:
 				log.Println("VPN disconnected")
+				if s.recover {
+					return errVPNDisconnected
+				}
 			case proto.VpnStatus_Connected:
 				log.Println("VPN connected")
 			default:

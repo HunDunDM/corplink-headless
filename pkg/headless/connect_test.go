@@ -492,3 +492,78 @@ func TestVPNListRejection(t *testing.T) {
 		}
 	})
 }
+
+type transientRecoveryStub struct {
+	vpnConnectionStub
+	connects     int
+	connectError bool
+}
+
+func (*transientRecoveryStub) GetVpnList(context.Context, *proto.EmptyRequest, ...grpc.CallOption) (*proto.VpnListResponse, error) {
+	return &proto.VpnListResponse{}, nil
+}
+
+func (s *transientRecoveryStub) ConnectVpn(context.Context, *proto.ConnectVpnRequest, ...grpc.CallOption) (*proto.CodeResponse, error) {
+	s.connects++
+	if s.connectError {
+		return nil, status.Error(codes.Unavailable, "temporary service outage")
+	}
+	if s.connects < 3 {
+		return nil, status.Error(codes.Unavailable, "temporary service outage")
+	}
+	return &proto.CodeResponse{}, nil
+}
+
+func TestVPNRecoveryRetriesTransientConnectErrors(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &transientRecoveryStub{}
+		client.status = connectedImmediately
+		start := time.Now()
+		if err := recoverVPN(t.Context(), client); err != nil {
+			t.Fatal(err)
+		}
+		if client.connects != 3 || time.Since(start) != 15*time.Second {
+			t.Fatalf("connects=%d elapsed=%s", client.connects, time.Since(start))
+		}
+	})
+}
+
+func TestVPNRecoveryStopsAtAttemptLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &transientRecoveryStub{connectError: true}
+		client.status = connectedImmediately
+		start := time.Now()
+		err := recoverVPN(t.Context(), client)
+		if err == nil || !strings.Contains(err.Error(), "failed after 6 attempts") {
+			t.Fatalf("recoverVPN() error = %v", err)
+		}
+		if client.connects != 6 || time.Since(start) != 135*time.Second {
+			t.Fatalf("connects=%d elapsed=%s", client.connects, time.Since(start))
+		}
+	})
+}
+
+func TestVPNRecoveryDoesNotRetryPermanentErrors(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &connectRetryStub{connectCodes: []int32{21021000}}
+		client.status = connectedImmediately
+		start := time.Now()
+		err := recoverVPN(t.Context(), client)
+		if err == nil || !strings.Contains(err.Error(), "21021000") {
+			t.Fatalf("recoverVPN() error = %v", err)
+		}
+		if client.connects != 1 || time.Since(start) != 0 {
+			t.Fatalf("connects=%d elapsed=%s", client.connects, time.Since(start))
+		}
+	})
+}
+
+func TestTemporaryErrorClassification(t *testing.T) {
+	permanent := errors.New("login was rejected")
+	if IsTemporary(permanent) {
+		t.Fatal("permanent error was classified as temporary")
+	}
+	if !IsTemporary(markTemporary(permanent)) {
+		t.Fatal("temporary error was not classified as temporary")
+	}
+}

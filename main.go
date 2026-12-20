@@ -45,6 +45,9 @@ func main() {
 	err := run(ctx)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		log.Print(err)
+		if headless.IsTemporary(err) {
+			os.Exit(75) // EX_TEMPFAIL
+		}
 		os.Exit(1)
 	}
 }

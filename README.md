@@ -60,6 +60,8 @@ starting the proxy. The builder and its cache stay available for the next build.
 Configure your client to use **HTTP or SOCKS5 at `127.0.0.1:8888`**. Docker and
 Apple container both publish the shared proxy port on the host's loopback
 interface by default. Only clients on the host can use this published address.
+3proxy uses Feilian's local DNS so split-domain names resolve to the virtual
+addresses routed through the VPN tunnel.
 
 ## Sign in again
 
@@ -135,6 +137,12 @@ The Go client writes sign-in events, VPN state changes and errors to stderr.
 While the container is running, `make show-vpn-err` reads only
 `/var/log/corplink-headless/stderr.log`. Check it before `make destroy`
 removes the container.
+
+After login completes, a temporary client failure exits with `EX_TEMPFAIL` and
+Supervisor retries it up to five times while the process has not stayed up for
+30 minutes. QR, login and MFA failures use a normal error exit and are not
+restarted. Unexpected crashes use their own exit status and remain eligible
+for restart.
 
 `make stop` preserves the container's filesystem and Feilian login state.
 With Docker, it also disables the restart policy so the container stays

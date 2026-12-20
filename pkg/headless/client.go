@@ -146,9 +146,13 @@ func (c *Client) Run(ctx context.Context) error {
 	ctx = metadata.NewOutgoingContext(ctx, md)
 	ui := interactionFrom(ctx)
 
-	if err := Login().Execute(ctx, c); err != nil {
+	login := &loginState{}
+	if err := login.Execute(ctx, c); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if login.usedSavedLogin && isTransientVPNError(err) {
+			return fmt.Errorf("login failed: %w", markTemporary(err))
 		}
 		return fmt.Errorf("login failed: %w", err)
 	}
@@ -157,14 +161,29 @@ func (c *Client) Run(ctx context.Context) error {
 	}
 	if err := Connect().Execute(ctx, c); err != nil {
 		if ctx.Err() == nil {
+			if isTransientVPNError(err) {
+				return fmt.Errorf("failed to connect VPN: %w", markTemporary(err))
+			}
 			return fmt.Errorf("failed to connect VPN: %w", err)
 		}
 	} else {
 		if ui != nil {
 			ui.Connected()
 		}
-		if err := WaitExit().Execute(ctx, c); err != nil {
-			return fmt.Errorf("failed to monitor VPN: %w", err)
+		for {
+			err := waitExitAndRecover().Execute(ctx, c)
+			if err == nil {
+				break
+			}
+			if ctx.Err() != nil {
+				break
+			}
+			if !errors.Is(err, errVPNDisconnected) && !errors.Is(err, errVPNStatusUnavailable) {
+				return fmt.Errorf("failed to monitor VPN: %w", err)
+			}
+			if err := recoverVPN(ctx, c); err != nil {
+				return fmt.Errorf("failed to recover VPN: %w", err)
+			}
 		}
 	}
 
