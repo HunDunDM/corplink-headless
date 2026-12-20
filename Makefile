@@ -2,7 +2,8 @@
 managed_label := io.github.overvenus.corplink-headless.managed=true
 runtime_command := . ./scripts/runtime-command.sh
 
-.PHONY: clean test
+configured_targets := install upgrade build start stop restart status show-vpn-err shell destroy uninstall
+.PHONY: clean test $(configured_targets)
 
 # clean discovers local engines independently of project configuration.
 clean:
@@ -45,7 +46,7 @@ run_args := --hostname "$$DEVICE_HOSTNAME" --restart=always --device /dev/net/tu
 ensure_runtime = run_runtime docker info >/dev/null 2>&1 || { echo 'A Docker CLI and a running Docker engine are required.' >&2; exit 1; }
 else ifeq ($(runtime),container)
 # Apple container derives the guest hostname from the first label of its ID.
-ifneq ($(filter start stop restart status shell destroy,$(MAKECMDGOALS)),)
+ifneq ($(filter start stop restart status show-vpn-err shell destroy,$(MAKECMDGOALS)),)
 ifneq ($(findstring .,$(DEVICE_HOSTNAME)),)
 $(error With Apple container DEVICE_HOSTNAME must be a short hostname without dots)
 endif
@@ -58,8 +59,6 @@ ensure_runtime = command -v container >/dev/null 2>&1 || { echo 'Apple container
 else
 $(error RUNTIME must be auto, docker, or container)
 endif
-
-.PHONY: install upgrade build start stop restart status shell destroy uninstall
 
 local_resources := sh ./scripts/local-resources.sh
 resource_args = "$(runtime)" "$$container_name" "$(managed_label)"
@@ -87,6 +86,9 @@ stop:
 status:
 	@$(runtime_command); run_runtime $(runtime) exec "$$container_name" supervisorctl status
 
+show-vpn-err:
+	@$(runtime_command); run_runtime $(runtime) exec "$$container_name" tail -n 100 /var/log/corplink-headless/stderr.log
+
 shell:
 	@$(runtime_command); run_runtime $(runtime) exec -it "$$container_name" bash
 
@@ -97,10 +99,9 @@ uninstall: clean
 	@$(local_resources) uninstall "$(runtime)" "$(managed_label)"
 
 else
-configured_targets := install upgrade build start stop restart status shell destroy uninstall
 config_mode := $(if $(filter-out build clean test,$(or $(MAKECMDGOALS),build)),setup,build)
 
-.PHONY: config $(configured_targets)
+.PHONY: config
 
 # Only the parser reads config.env. Pass validated settings to Make as data.
 config:
