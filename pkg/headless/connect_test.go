@@ -567,3 +567,18 @@ func TestTemporaryErrorClassification(t *testing.T) {
 		t.Fatal("temporary error was not classified as temporary")
 	}
 }
+
+func TestVPNRecoveryStopsOnPermanentStatusError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &vpnConnectionStub{status: func(context.Context, int) (*proto.VpnStatusResponse, error) {
+			return nil, status.Error(codes.Unauthenticated, "saved login expired")
+		}}
+		err := waitExitAndRecover().Execute(t.Context(), client)
+		if err == nil || !strings.Contains(err.Error(), "not recoverable") {
+			t.Fatalf("waitExitAndRecover() error = %v", err)
+		}
+		if client.checked != 1 {
+			t.Fatalf("status checks = %d, wanted 1", client.checked)
+		}
+	})
+}

@@ -32,6 +32,11 @@ func markTemporary(err error) error {
 	return temporaryError{cause: err}
 }
 
+// MarkTemporary marks an error as retryable by the process supervisor.
+func MarkTemporary(err error) error {
+	return markTemporary(err)
+}
+
 func IsTemporary(err error) bool {
 	var temporary temporaryError
 	return errors.As(err, &temporary)
