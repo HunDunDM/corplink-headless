@@ -9,22 +9,13 @@ fi
 
 set -e
 
-# Apply local files and hooks before any managed process reads its config.
-if [ -f /opt/Corplink/load_private.sh ]; then
-    . /opt/Corplink/load_private.sh
-fi
-
 iptables -t nat -F
 iptables -t nat -A POSTROUTING -j MASQUERADE
 
 if [ -f /etc/supervisord.conf ]; then
-    /usr/bin/supervisord -c /etc/supervisord.conf 2>/dev/null || true
+    exec /usr/bin/supervisord -n -c /etc/supervisord.conf
 elif [ -f /etc/supervisor/supervisord.conf ]; then
-    /usr/bin/supervisord -c /etc/supervisor/supervisord.conf 2>/dev/null || true
+    exec /usr/bin/supervisord -n -c /etc/supervisor/supervisord.conf
 else
-    /usr/bin/supervisord 2>/dev/null || true
+    exec /usr/bin/supervisord -n
 fi
-
-while true; do
-    sleep 86400
-done

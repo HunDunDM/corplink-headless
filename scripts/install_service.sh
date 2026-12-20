@@ -88,9 +88,6 @@ EOF
     local script_dir
     script_dir="$(dirname "${BASH_SOURCE[0]}")"
     install -D -m 0644 "${script_dir}/3proxy.cfg" /etc/3proxy/3proxy.cfg
-    if [ ! -e /etc/3proxy/http-routes.cfg ]; then
-        install -m 0644 /dev/null /etc/3proxy/http-routes.cfg
-    fi
     cat <<EOF >"${SUPERVISOR_CONF_DIR}/3proxy.conf"
 [program:3proxy]
 command=/opt/3proxy/3proxy /etc/3proxy/3proxy.cfg

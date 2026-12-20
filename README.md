@@ -2,120 +2,130 @@
 
 corplink-headless is a headless client for Corplink VPN.
 
-Supported runtimes:
+## Quick start
 
-- Docker on Linux hosts
-- [Apple container](https://github.com/apple/container) on macOS (Apple silicon)
+With the default `RUNTIME=auto`, the same commands work on both platforms.
 
-## Quick start with make
+- **Linux** uses Docker. Start the Docker engine first.
+- **macOS** uses [Apple container](#apple-container-on-macos) on Apple silicon
+  with macOS 26 or later. Run `make install` for first-time setup. If an
+  existing installation is stopped, run `container system start`.
 
-The same targets work on both runtimes: `make` uses Docker on Linux and Apple
-container on macOS (override with `RUNTIME=docker` or `RUNTIME=container`).
+Copy `config.env.example` to `config.env` and replace `COMPANY_CODE=example` with
+your company code. Use unquoted `KEY=value` assignments. If `config.env` is
+missing, `make start` creates it and prompts you to edit it before continuing.
 
 ```bash
-make up COMPANY_CODE=your_company   # create and start the container
+make start
+make logs
+```
+
+`make start` builds the local image if needed, then creates or resumes the
+container. Scan the QR code in the logs with the Feilian app. When you see
+`login success`, press Ctrl+C and then `q` to exit the log viewer.
+
+Configure your client to use **HTTP or SOCKS5 at `127.0.0.1:8888`**. Docker and
+Apple container both publish the shared proxy port on the host's loopback
+interface by default. Only clients on the host can use this published address.
+
+## Daily operations
+
+```bash
+make start                          # create or resume the container
 make logs                           # scan the QR code, watch login
 make status                         # supervised services
 make shell                          # shell inside the container
-make stop                           # stop; login state is kept
-make start                          # start the stopped container again
-make destroy                        # remove the container and its login state
+make stop                           # stop the container and keep the saved login
+make destroy                        # remove the container and locally built images
+make uninstall                      # clean up project resources and login startup
 ```
 
-Proxies are published on `127.0.0.1:8888` (HTTP) and `127.0.0.1:1088` (SOCKS5);
-set `PROXY_BIND=0.0.0.0` to expose them on all interfaces. Other variables:
-`IMAGE`, `CONTAINER_NAME` (Docker only, default `corplink`) and
-`DEVICE_HOSTNAME` (default `ubuntu`). Keep `DEVICE_HOSTNAME` unchanged when you
-recreate the container: the Feilian service derives its device ID from it.
+`make stop` preserves the container's filesystem and Feilian login state.
+With Docker, it also disables the restart policy so the container stays
+stopped after a Docker daemon restart. `make start` restores `--restart=always`
+after successfully starting the container.
 
-## Usage on Docker (Linux host)
+With Apple container, `make stop` removes the proxy LaunchAgent even if the
+container has already been deleted. `make uninstall` removes this project's
+LaunchAgents and resources in the selected runtime. It keeps the Apple
+container CLI and login tasks installed by other projects.
 
-1. Run the container as a daemon.
+## Configuration
 
-```bash
-docker run -d \
-  --name=corplink \
-  --hostname=ubuntu \
-  --device=/dev/net/tun \
-  --cap-add=NET_ADMIN \
-  --shm-size=512m \
-  -p 127.0.0.1:8888:8118 \
-  -p 127.0.0.1:1088:1080 \
-  -e COMPANY_CODE="your_company" \
-  overvenus/corplink:latest
-```
+Set `PROXY_PORT` in `config.env` to change the shared host port for HTTP and
+SOCKS5. Leave `PROXY_BIND` at its default of `127.0.0.1` for local access.
+The 3proxy `auto` listener also recognizes raw TLS and routes it by SNI.
+On Linux with Docker, you can also route traffic directly to the container,
+which applies SNAT to forwarded traffic.
 
-2. Configure corplink.
+To select a runtime explicitly, set `RUNTIME=docker` or `RUNTIME=container`
+in `config.env`. `make install` checks the Docker engine in Docker mode.
+`make build` rebuilds `IMAGE` (default `corplink-headless:local`) in the selected
+runtime's local image store. Docker uses the engine's default architecture.
+Apple container builds for ARM64. `GOPROXY` controls Go module downloads
+during the build.
 
-```bash
-# Scan QR code using Feilian App
-docker exec -it corplink less -rf +F /var/log/corplink-headless/stdout.log
-# Quit less if it prints "login success, company code: xxx"
-```
+Docker names the container `CONTAINER_NAME` (default `corplink-headless`).
+Apple container uses `DEVICE_HOSTNAME.CONTAINER_NAME` (default
+`ubuntu.corplink-headless`). Keep `DEVICE_HOSTNAME` (default `ubuntu`) stable
+when recreating a container because Feilian can use it to derive the device ID.
+If a container from an older checkout already uses the same name, choose
+another `CONTAINER_NAME` or rename the old container before starting this one.
 
-3. Access corplink network via http proxy: localhost:8888 or socks5 proxy: localhost:1088.
-  You can also route traffic to the container. The container will do SNAT for all traffic sent to it.
+An existing container keeps its image, company code and published address. If
+these differ from the current settings, `make start` reports the mismatch and
+leaves the container as it is. Restore the original setting or image to keep
+the saved login. To apply the new settings, run `make destroy` and then
+`make start` with the same runtime and any other Make variable overrides.
+Recreating the container clears its saved login state.
 
-### HTTP request privacy
+## Apple container on macOS
+
+[Apple container](https://github.com/apple/container) runs each Linux container
+in a lightweight VM using Apple's Virtualization framework. It builds the ARM64
+image locally from the same Dockerfile as Docker. Container networking requires
+macOS 26 or later.
+
+### Setup and login startup
+
+On a new installation, `make install` installs the `container` CLI, initializes
+the Linux kernel and registers the Apple container service to start at login.
+If the CLI is already installed, run `make install FORCE=1` to register the
+service for login startup.
+
+`make start` registers a separate proxy LaunchAgent. At login, the agent waits
+for the Apple container service to become ready, then starts the existing
+container. It also restarts the container if it exits.
+
+### Hostname and device ID
+
+Apple container uses the part of the container ID before the first dot as the
+guest hostname. Set `DEVICE_HOSTNAME` to a short name without dots. Feilian
+uses the guest's DMI UUID for its device ID when available. Otherwise, it
+derives part of the ID from the hostname.
+
+If an earlier checkout created a container named `ubuntu`, use that checkout
+to stop it and remove its proxy LaunchAgent before switching. The new ID
+selects a separate container with its own login state.
+
+### Networking
+
+`make start` grants `NET_ADMIN` so Feilian can create its TUN interface and
+routes. The `iptables` NAT rule in `startup.sh` also requires `NET_RAW`.
+Feilian uses `127.0.0.1:31080` and `127.0.0.1:31443` for browser quick login
+inside the container. These ports stay inside the VM.
+
+## HTTP request privacy
 
 3proxy removes `Forwarded`, `X-Forwarded-*`, `Via`, `X-Real-IP`
-and other client/proxy identity headers. These public rules also apply after
-private configuration overlays. Authentication, cookies and normal application
-headers are retained. HTTPS CONNECT traffic remains encrypted and cannot be
-filtered this way; an upstream proxy may add headers after Privoxy forwards a
-request.
+and other client/proxy identity headers. Authentication, cookies and normal
+application headers are retained. HTTPS CONNECT traffic remains encrypted.
 
-Run `make test` to verify header filtering with a local HTTP echo server.
-The proxy test requires Python 3 and Docker on Linux.
+## Testing
 
-### Private scripts and configuration
-
-Put local files in `private/image/`. Builds exclude private files by default.
-Use `make build INCLUDE_PRIVATE=1 IMAGE=corplink:private` to include them under
-a separate local tag. With `docker build`, pass `--build-arg INCLUDE_PRIVATE=1`
-and choose a local tag with `-t`.
-On startup, before VPN and proxy services start,
-the image copies `rootfs/` over the container filesystem, sources `runtime.env`,
-and runs executable `init.d/*.sh` hooks in filename order. An unsuccessful hook
-stops startup. The `private/` submodule keeps these files in a separate private
-repository; its Git metadata, documents and evidence are excluded from the
-Docker context. Initialize it with `git submodule update --init private`
-using an account with access to that repository.
-
-Copy the public template in `private-example/image/` into `private/image/` to
-get started. Local files persist in image layers and build caches, so keep images
-containing them private. See [private image configuration](docs/private-image.md)
-for setup, 3proxy routing examples, and validation.
-
-## Usage on macOS (Apple container)
-
-Apple container runs the same arm64 image in a lightweight VM. It needs an
-Apple silicon Mac and macOS 26 or later.
-
-```bash
-container system start
-container run -d \
-  --name=ubuntu \
-  --cap-add=NET_ADMIN \
-  --cap-add=NET_RAW \
-  -p 127.0.0.1:8888:8118 \
-  -p 127.0.0.1:1088:1080 \
-  -e COMPANY_CODE="your_company" \
-  overvenus/corplink:latest
-
-# Scan the QR code
-container exec -it ubuntu less -rf +F /var/log/corplink-headless/stdout.log
-```
-
-Or use `make up COMPANY_CODE=your_company`. Apple container has no
-`--hostname`; the container name becomes the hostname, which the Feilian service
-uses for its device ID. Keep the name the same (`ubuntu`, matching the Docker
-example) whenever you recreate the container; `make` names it after
-`DEVICE_HOSTNAME`.
-
-Proxies are exposed on `127.0.0.1:8888` (HTTP) and `127.0.0.1:1088` (SOCKS5).
-See [Apple container runtime](docs/apple-container.md) for daily operations,
-private images and limitations.
+Run `make test` with Docker available to check the shared proxy port, header
+filtering and local lifecycle scripts. Run `mise exec go@1.27.4 -- go test ./...`
+to check VPN connection polling and error handling.
 
 ## Acknowledgments
 

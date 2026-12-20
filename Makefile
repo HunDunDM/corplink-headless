@@ -1,93 +1,108 @@
-INCLUDE_PRIVATE ?= 0
+RUNTIME ?= auto
+GOPROXY ?= direct
+-include config.env
 
-# Container runtime: Docker on Linux, Apple container on macOS.
-RUNTIME ?= $(if $(filter Darwin,$(shell uname -s)),container,docker)
-DOCKERHUB_IMAGE := overvenus/corplink
-IMAGE ?= $(DOCKERHUB_IMAGE):latest
+runtime := $(strip $(RUNTIME))
+ifeq ($(runtime),auto)
+runtime := $(if $(filter Darwin,$(shell uname -s)),container,docker)
+endif
+
+IMAGE ?= corplink-headless:local
+CONTAINER_NAME ?= corplink-headless
+resource_label_prefix := io.github.overvenus.corplink-headless
+managed_label := $(resource_label_prefix).managed=true
+FORCE ?= 0
 # corplink-service derives part of its device ID from the hostname; keep it
 # stable across recreations so the company server sees the same device.
 DEVICE_HOSTNAME ?= ubuntu
-# Host address the HTTP (8888) and SOCKS5 (1088) proxies are published on.
+# Host address of the mixed proxy.
 PROXY_BIND ?= 127.0.0.1
-# docker buildx platforms. A single platform is also loaded into the local
-# image store, so `make up` can run it.
-PLATFORMS ?= linux/amd64,linux/arm64
+proxy_port := $(or $(strip $(PROXY_PORT)),8888)
+company_code := $(strip $(COMPANY_CODE))
+build_goproxy := $(or $(strip $(GOPROXY)),direct)
+export DEVICE_HOSTNAME PROXY_BIND proxy_port company_code build_goproxy
 
-comma := ,
-publish := -p $(PROXY_BIND):8888:8118 -p $(PROXY_BIND):1088:1080
+publish := -p "$$PROXY_BIND:$$proxy_port:8888"
+container_args = --name "$(container_name)" $(run_args) $(publish) \
+	--label "$(managed_label)" -e COMPANY_CODE="$$company_code" "$(IMAGE)"
 
-ifeq ($(RUNTIME),docker)
-CONTAINER_NAME ?= corplink
-run_args := --hostname "$(DEVICE_HOSTNAME)" --device /dev/net/tun --cap-add NET_ADMIN --shm-size 512m
-system_start :=
-remove := docker rm --force
-build_cmd = docker buildx build --platform $(PLATFORMS) $(if $(findstring $(comma),$(PLATFORMS)),,--load)
-else ifeq ($(RUNTIME),container)
-# Apple container has no --hostname: the container name is the hostname.
-CONTAINER_NAME ?= $(DEVICE_HOSTNAME)
-ifneq ($(CONTAINER_NAME),$(DEVICE_HOSTNAME))
-$(error With Apple container the name is the hostname; set DEVICE_HOSTNAME instead of CONTAINER_NAME)
+ifeq ($(runtime),docker)
+container_name := $(CONTAINER_NAME)
+run_args := --hostname "$(DEVICE_HOSTNAME)" --restart=always --device /dev/net/tun --cap-add NET_ADMIN --shm-size 512m
+install_runtime = docker info >/dev/null 2>&1 || { echo 'A Docker CLI and a running Docker engine are required.' >&2; exit 1; }
+ensure_runtime = $(install_runtime)
+build_cmd := docker build
+else ifeq ($(runtime),container)
+# Apple container derives the guest hostname from the first label of its ID.
+ifneq ($(findstring .,$(DEVICE_HOSTNAME)),)
+$(error With Apple container DEVICE_HOSTNAME must be a short hostname without dots)
 endif
+container_name := $(DEVICE_HOSTNAME).$(CONTAINER_NAME)
 # NET_RAW is not a default capability here; startup.sh's iptables NAT rule needs it.
 run_args := --cap-add NET_ADMIN --cap-add NET_RAW
-system_start := container system start
-remove := container delete --force
-build_cmd = container build --arch arm64
+install_runtime = sh ./scripts/install-container.sh "$(FORCE)"
+ensure_runtime = if ! command -v container >/dev/null 2>&1; then $(install_runtime) || exit $$?; fi; \
+	container system status >/dev/null 2>&1 || { echo 'Apple container services are unavailable. Run container system start and try again.' >&2; exit 1; }
+build_cmd := container build --arch arm64
 else
-$(error RUNTIME must be docker or container)
+$(error RUNTIME must be auto, docker, or container)
 endif
 
-.PHONY: build test up start stop logs status shell destroy
+.PHONY: build install test check-config start stop logs status shell destroy uninstall
 
-# Build the image, e.g. a local private one:
-#   make build INCLUDE_PRIVATE=1 IMAGE=corplink:private PLATFORMS=linux/amd64
+build_image = $(build_cmd) --build-arg GOPROXY="$$build_goproxy" --label "$(managed_label)" \
+	--label "$(resource_label_prefix).image-ref=$(IMAGE)" -t "$(IMAGE)" .
+local_resources := sh ./scripts/local-resources.sh
+resource_args = "$(runtime)" "$(container_name)" "$(managed_label)" "$(IMAGE)"
+
 build:
-	@case "$(INCLUDE_PRIVATE)" in 0|1) ;; *) echo 'INCLUDE_PRIVATE must be 0 or 1' >&2; exit 1 ;; esac
-	@if [ "$(INCLUDE_PRIVATE)" = 1 ]; then \
-		image="$(strip $(IMAGE))"; \
-		case "$$image" in \
-			docker.io/*|index.docker.io/*|registry-1.docker.io/*) image="$${image#*/}" ;; \
-		esac; \
-		case "$${image%:latest}" in \
-			''|$(DOCKERHUB_IMAGE)|ghcr.io/overvenus/corplink-headless) \
-				echo 'Set IMAGE to a separate tag for the private build, such as IMAGE=corplink:private.' >&2; \
-				exit 1 ;; \
-		esac; \
-	fi
-	$(build_cmd) --build-arg INCLUDE_PRIVATE=$(INCLUDE_PRIVATE) -t "$(IMAGE)" .
+	@$(ensure_runtime)
+	$(build_image)
+
+install:
+	@$(install_runtime)
 
 test:
 	@set -e; \
-	for test_script in $(wildcard tests/*.sh private/tests/*.sh); do \
+	for test_script in $(wildcard tests/*.sh); do \
 		printf 'Running %s\n' "$$test_script"; \
 		bash "$$test_script"; \
 	done
 
-# Create and start the container: make up COMPANY_CODE=your_company
-up:
-	@[ -n "$(COMPANY_CODE)" ] || (echo "COMPANY_CODE is required" >&2; exit 1)
-	$(system_start)
-	$(RUNTIME) run -d --name "$(CONTAINER_NAME)" $(run_args) $(publish) \
-		-e COMPANY_CODE="$(COMPANY_CODE)" "$(IMAGE)"
+check-config:
+	@if [ ! -f config.env ]; then \
+		cp -n config.env.example config.env || exit 1; \
+		echo 'Created config.env from config.env.example. Set COMPANY_CODE in config.env and run make start again.' >&2; \
+		exit 1; \
+	fi
+	@if [ "$(origin COMPANY_CODE)" != file ] || [ -z "$$company_code" ] || [ "$$company_code" = example ]; then \
+		echo 'Set COMPANY_CODE in config.env to your company code.' >&2; \
+		exit 1; \
+	fi
 
-# Start a stopped container again; its login state is kept.
-start:
-	$(system_start)
-	$(RUNTIME) start "$(CONTAINER_NAME)"
+# Create a container or start the existing one with its login state.
+start: check-config
+	@$(ensure_runtime)
+	@if ! $(runtime) image inspect "$(IMAGE)" >/dev/null 2>&1; then \
+		$(build_image); \
+	fi
+	$(local_resources) start $(resource_args) $(container_args)
 
 stop:
-	$(RUNTIME) stop "$(CONTAINER_NAME)"
+	$(local_resources) stop $(resource_args)
 
 # Watch login progress and the QR code.
 logs:
-	$(RUNTIME) exec -it "$(CONTAINER_NAME)" less -rf +F /var/log/corplink-headless/stdout.log
+	$(runtime) exec -it "$(container_name)" less -rf +F /var/log/corplink-headless/stdout.log
 
 status:
-	$(RUNTIME) exec "$(CONTAINER_NAME)" supervisorctl status
+	$(runtime) exec "$(container_name)" supervisorctl status
 
 shell:
-	$(RUNTIME) exec -it "$(CONTAINER_NAME)" bash
+	$(runtime) exec -it "$(container_name)" bash
 
-# Remove the container and its login state.
 destroy:
-	$(remove) "$(CONTAINER_NAME)"
+	$(local_resources) destroy $(resource_args)
+
+uninstall:
+	$(local_resources) uninstall $(resource_args)

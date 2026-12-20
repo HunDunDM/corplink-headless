@@ -69,18 +69,19 @@ def check_http(peer, request, expected_body=None):
 with http.server.HTTPServer(("127.0.0.1", 0), Echo) as origin:
     threading.Thread(target=origin.serve_forever, daemon=True).start()
     host = f"127.0.0.1:{origin.server_port}"
+    proxy_port = 8888
     request = (f"GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n"
                "Authorization: Bearer test\r\nCookie: synthetic=1\r\n\r\n")
-    with connect(8118) as peer:
+    with connect(proxy_port) as peer:
         headers = ("Forwarded: for=192.0.2.1\r\nfOrWaRdEd: for=192.0.2.2\r\n"
                    "Via: synthetic\r\nX-Forwarded-For: 192.0.2.3\r\n"
                    "X-Forwarded-Proto: http\r\nX-Real-IP: 192.0.2.4\r\n")
         proxied = request.replace("GET / ", f"GET http://{host}/ ")
         check_http(peer, proxied.replace("Authorization:", headers + "Authorization:"), b"proxy-ready")
-    with connect(8118) as peer:
+    with connect(proxy_port) as peer:
         check_http(peer, f"CONNECT {host} HTTP/1.1\r\nHost: {host}\r\n\r\n")
         check_http(peer, request, b"proxy-ready")
-    with connect(1080) as peer, peer.makefile("rb") as reply:
+    with connect(proxy_port) as peer, peer.makefile("rb") as reply:
         peer.sendall(b"\x05\x01\x00")
         if reply.read(2) != b"\x05\x00":
             raise RuntimeError("SOCKS5 negotiation failed")

@@ -1,11 +1,9 @@
-ARG INCLUDE_PRIVATE=0
-
 # Stage 1: Build linux/$TARGETARCH artifacts on the build platform.
 FROM --platform=$BUILDPLATFORM golang:1.27.4 AS builder
 
 ARG TARGETARCH
-ARG CORPLINK_DEB_AMD64_URL="https://oss-s3.ifeilian.com/linux/FeiLian_Linux_v2.0.9_r615_97b98b.deb"
-ARG CORPLINK_DEB_ARM64_URL="https://cdn.isealsuite.com/linux/FeiLian_Linux_arm64_v2.1.27_r2711_d2baf1.deb"
+ARG CORPLINK_DEB_AMD64_URL="https://cdn.isealsuite.com/linux/FeiLian_Linux_amd64_v3.3.20_r9329_b71b3c.deb"
+ARG CORPLINK_DEB_ARM64_URL="https://cdn.isealsuite.com/linux/FeiLian_Linux_arm64_v3.3.20_r9329_8454b8.deb"
 
 # Extract architecture-specific corplink-service from the official package.
 RUN set -eux; \
@@ -15,12 +13,14 @@ RUN set -eux; \
       *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
     esac; \
     wget -q -O corplink.deb "${deb_url}"; \
-    dpkg-deb -x ./corplink.deb /
+    dpkg-deb -x corplink.deb /tmp/feilian; \
+    install -D -m 0755 /tmp/feilian/opt/apps/com.volcengine.feilian/files/corplink-service /out/corplink-service; \
+    rm -rf /tmp/feilian corplink.deb
 
 WORKDIR /app
 
 COPY go.mod go.sum ./
-ENV GOPROXY=https://goproxy.cn
+ARG GOPROXY=direct
 RUN go mod download
 
 COPY main.go ./
@@ -41,13 +41,11 @@ COPY --from=builder /out/3proxy /opt/3proxy/3proxy
 # Install corplink-headless
 COPY --from=builder /out/corplink-headless /opt/Corplink/
 # Install corplink-service
-COPY --from=builder /opt/Corplink/corplink-service /opt/Corplink/
+COPY --from=builder /out/corplink-service /opt/Corplink/
 # Install services
 COPY ./scripts/install_service.sh ./scripts/3proxy.cfg /opt/Corplink/
 RUN bash /opt/Corplink/install_service.sh  && rm /opt/Corplink/install_service.sh
 COPY ./scripts/startup.sh /
-COPY ./scripts/load_private.sh /opt/Corplink/load_private.sh
-RUN mkdir -p /opt/Corplink/private && chmod 0700 /opt/Corplink/private
 
 WORKDIR /opt/Corplink
 USER root
@@ -55,13 +53,3 @@ USER root
 ENV COMPANY_CODE=""
 
 ENTRYPOINT ["/startup.sh"]
-
-# Optional private bundle: the default branch never copies private files.
-FROM runtime AS private-0
-
-FROM runtime AS private-1
-# Only private/image and the empty placeholder pass .dockerignore.
-COPY private/ /opt/Corplink/private/
-RUN chmod 0700 /opt/Corplink/private
-
-FROM private-${INCLUDE_PRIVATE} AS final
