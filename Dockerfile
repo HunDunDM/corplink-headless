@@ -37,18 +37,19 @@ FROM --platform=$TARGETPLATFORM ubuntu:24.04 AS runtime
 
 ENV CONTAINER=1
 
-RUN mkdir -p /opt/Corplink
+# Feilian itself references /sbin/ifconfig, even though fixroute uses iproute2.
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        supervisor iptables iproute2 jq net-tools iputils-ping ca-certificates \
+        libssl3t64 libpcre2-8-0 \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /etc/3proxy /var/log/corplink-headless /var/log/corplink /var/log/fixroute
 
-# Install 3proxy
 COPY --from=builder /out/3proxy /opt/3proxy/3proxy
-# Install corplink-headless
-COPY --from=builder /out/corplink-headless /opt/Corplink/
-# Install corplink-service
-COPY --from=builder /out/corplink-service /opt/Corplink/
-# Install services
-COPY ./scripts/install_service.sh ./scripts/3proxy.cfg /opt/Corplink/
-RUN bash /opt/Corplink/install_service.sh  && rm /opt/Corplink/install_service.sh
-COPY ./scripts/startup.sh /
+COPY --from=builder /out/corplink-headless /out/corplink-service /opt/Corplink/
+COPY --chmod=644 scripts/3proxy.cfg /etc/3proxy/3proxy.cfg
+COPY --chmod=644 scripts/supervisord.conf /etc/supervisor/conf.d/corplink.conf
+COPY --chmod=755 scripts/fixroute.sh scripts/wait-for-dns.sh /usr/local/bin/
+COPY --chmod=755 scripts/startup.sh /
 
 WORKDIR /opt/Corplink
 USER root

@@ -425,6 +425,12 @@ grants `NET_ADMIN` so Feilian can create its TUN interface and routes. The
 The initial resolver is only the input to the container's normal DNS client.
 Before the other services start, physical-interface DNS is redirected to the
 internal DoT proxy, so it does not leave the container as plaintext.
+
+Supervisor reads all four program definitions from `scripts/supervisord.conf`.
+Before starting Feilian, `wait-for-dns.sh` checks the local TCP listener
+on port 1053 up to 300 times, sleeping 100 ms between attempts. It does not
+require an external DNS query to succeed.
+
 Once `utun` has an IPv4 address, `fixroute` waits for at least one explicit
 IPv4 route on that interface and a stable set of routes across two polling
 intervals. It ignores the default route and automatic kernel routes. This is
@@ -457,10 +463,12 @@ application headers are retained. HTTPS CONNECT traffic remains encrypted.
 ## Testing
 
 Run `make test` with Docker, Python 3 and `jq` available to check the shared
-proxy port, header filtering and local lifecycle scripts. Apple runtime tests
-use a simulated CLI and require no Apple container installation.
+proxy port, header filtering, DNS startup, firewall rules and VPN routing.
+Apple runtime tests use a simulated CLI and require no Apple container
+installation.
 Run `mise exec go@1.27.4 -- go test ./...`
-to check VPN connection polling, error handling, and verification-code retries.
+to check VPN polling, error handling, verification-code retries and DoT
+upstream routes. The route check uses Bash with a mock `ip` command.
 
 ## Acknowledgments
 

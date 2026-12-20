@@ -9,12 +9,38 @@ import (
 	"crypto/x509/pkix"
 	"math/big"
 	"net"
+	"os/exec"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/miekg/dns"
 )
+
+// Every DoT upstream needs a physical bypass before fixroute switches to utun.
+func TestPhysicalRoutesForDoT(t *testing.T) {
+	cmd := exec.Command("bash", "-c", `
+        ip() { if [[ "$3" == replace ]]; then echo "$*"; fi; }
+        CORPLINK_PHYSICAL_DEFAULT="default via 192.0.2.1 dev eth0"
+        source ../../scripts/fixroute.sh || exit 1
+        protected_routes() { :; }
+        ensure_physical_routes
+    `)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("fixroute: %v: %s", err, output)
+	}
+	for _, endpoint := range dotUpstreams {
+		host, _, err := net.SplitHostPort(endpoint.address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(output), "route replace "+host+" via 192.0.2.1 dev eth0\n") {
+			t.Errorf("missing physical route to %s", host)
+		}
+	}
+}
 
 func startTestDoTServer(t *testing.T, handler dns.Handler) (string, *x509.CertPool) {
 	t.Helper()
