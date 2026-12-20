@@ -166,7 +166,7 @@ make stop                           # stop the container and keep the saved logi
 make restart                        # stop, then start with the saved login
 make upgrade                        # upgrade Apple container or show Docker Desktop instructions
 make destroy                        # remove the selected container and keep images
-make clean                          # remove managed containers, unused images and startup entries across local engines
+make clean                          # remove managed resources across engines, including remote Docker
 make uninstall                      # clean up project resources and uninstall an empty macOS engine
 ```
 
@@ -209,13 +209,18 @@ saved login. The next `make start` reuses the image if available. Run
 `make build` **before** `make destroy` to update the image from source
 while keeping the existing container if the build fails.
 
-`make clean` works without `config.env`. It checks Docker on the active
-local Unix socket and, on macOS, Apple container. It removes all containers
-and unused images labeled `io.github.overvenus.corplink-headless.managed=true`,
+`make clean` works without `config.env` and checks the selected Docker engine
+and, on macOS, Apple container regardless of `RUNTIME`. **Docker cleanup also
+applies to remote engines.** Check the active Docker context and any
+`DOCKER_CONTEXT` or `DOCKER_HOST` overrides before running `make clean` or
+`make uninstall`.
+
+It removes all containers and unused images labeled `io.github.overvenus.corplink-headless.managed=true`,
 including older builds under other names. **Aliases and derived images or
 containers that inherit this label are also in scope.** Resources without
 the label are left alone. On macOS it also removes the project's Apple
-container LaunchAgents, even when that engine is stopped.
+container LaunchAgents, even when that engine is stopped. If Apple resource
+cleanup fails, remaining LaunchAgents are kept for the next attempt.
 If an engine is unavailable, start it and rerun `make clean` to remove its
 containers and images.
 
@@ -223,7 +228,7 @@ With Apple container, `make stop` removes the proxy LaunchAgent even if the
 container has already been deleted. `make uninstall` runs `make clean` first
 and then cleans managed resources in the selected runtime before checking
 whether it can uninstall the engine. In Docker mode, `make destroy` and
-this second cleanup step also apply to a selected **remote** Docker engine.
+this second cleanup step use the same Docker selection rules.
 `make uninstall` lists remaining
 containers and images, as well as persistent volumes in Apple container mode,
 with commands you can run to remove individual resources.

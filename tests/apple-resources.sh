@@ -42,7 +42,12 @@ case "$*" in
             if [ "$*" = 'list --quiet' ] && [ "$id" = "${stopped:-}" ]; then continue; fi
             if [ ! -e "deleted-$id" ]; then echo "$id"; fi
         done ;;
-    'inspect ubuntu.'*) echo '[{"configuration":{
+    'inspect ubuntu.'*)
+        case "${broken_inspect:-}" in
+            json) echo 'invalid'; exit 0 ;;
+            labels) echo '[{"configuration":{"labels":"invalid"}}]'; exit 0 ;;
+        esac
+        echo '[{"configuration":{
         "labels":{"io.github.overvenus.corplink-headless.managed":"true"},
         "image":{"descriptor":{"digest":"old"}},
         "initProcess":{"environment":["COMPANY_CODE=fixture","OTHER_MFA_METHOD=push"'"${extra_env:-}"']},
@@ -88,6 +93,23 @@ for action in stop destroy; do
     test "$(cat actions)" = 'proxy-remove ubuntu.one'
     rm actions
 done
+# A parsing error must fail before changing either the job or the container.
+for action in stop destroy clean uninstall; do
+    case "$action" in
+        stop|destroy) set -- ubuntu.one "$label" ;;
+        *) set -- "$label" ;;
+    esac
+    for broken in json labels; do
+        if broken_inspect=$broken sh scripts/managed-resources.sh "$action" container "$@" 2> errors; then exit 1; fi
+        grep -Fq 'Cannot verify the management label for container ubuntu.one' errors
+        test ! -e actions
+    done
+done
+sh scripts/managed-resources.sh stop container unrelated "$label"
+test ! -e actions
+sh scripts/managed-resources.sh stop container missing "$label"
+test "$(cat actions)" = 'proxy-remove missing'
+rm actions
 sh scripts/managed-resources.sh start container ubuntu.one "$label" changed:local > result
 grep -Fq 'Container ubuntu.one is already running' result
 test ! -e actions

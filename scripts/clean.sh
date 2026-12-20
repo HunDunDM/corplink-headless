@@ -37,8 +37,12 @@ clean_apple_container() {
 clean_docker || cleanup_status=1
 
 if [ "$(uname -s)" = Darwin ]; then
-    clean_apple_container || cleanup_status=1
-    sh "$script_dir/apple-launch-agent.sh" clean || cleanup_status=1
+    # Keep remaining jobs if container ownership could not be verified.
+    if clean_apple_container; then
+        sh "$script_dir/apple-launch-agent.sh" clean || cleanup_status=1
+    else
+        cleanup_status=1
+    fi
 fi
 
 exit "$cleanup_status"

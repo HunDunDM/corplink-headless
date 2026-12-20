@@ -83,9 +83,29 @@ func setupCompany(ctx context.Context, cli State) error {
 func probeLogin(ctx context.Context, cli State) (bool, error) {
 	resp, err := getVPNList(ctx, cli)
 	if err != nil {
-		return false, fmt.Errorf("failed to probeLogin: %w", err)
+		return false, fmt.Errorf("failed to check saved login: %w", err)
 	}
-	return resp.Code == 0, nil
+	if resp.Code == 0 {
+		return true, nil
+	}
+	ui := interactionFrom(ctx)
+	if ui == nil {
+		return false, nil
+	}
+	err = ui.RequireTerminal()
+	if err == nil {
+		return false, nil
+	}
+
+	// Only an expired login justifies suggesting a destructive sign-in reset.
+	switch resp.Code {
+	case 101:
+		return false, fmt.Errorf("saved login expired (101): %w", err)
+	case vpnListNotReady:
+		return false, fmt.Errorf("VPN list is not ready (%d). Try again later", resp.Code)
+	default:
+		return false, fmt.Errorf("could not confirm saved login (GetVpnList code %d)", resp.Code)
+	}
 }
 
 func loginToken(ctx context.Context, cli State) (string, error) {
@@ -249,11 +269,6 @@ func login(ctx context.Context, cli State) error {
 	if hasLogin {
 		log.Print("Using saved login")
 		return nil
-	}
-	if ui := interactionFrom(ctx); ui != nil {
-		if err := ui.RequireTerminal(); err != nil {
-			return err
-		}
 	}
 	for range 10 {
 		if err := ctx.Err(); err != nil {

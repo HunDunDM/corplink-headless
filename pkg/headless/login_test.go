@@ -206,6 +206,16 @@ func TestLoginPollRecoversBetweenTransientFailures(t *testing.T) {
 	})
 }
 
+func TestInteractiveLoginStillOffersSignIn(t *testing.T) {
+	for _, code := range []int32{101, vpnListNotReady, 403} {
+		stub := &vpnListStub{replyCode: code}
+		loggedIn, err := probeLogin(WithInteraction(t.Context(), &scriptedMFA{}), stub)
+		if loggedIn || err != nil || stub.calls != 1 {
+			t.Fatalf("code=%d loggedIn=%t err=%v calls=%d", code, loggedIn, err, stub.calls)
+		}
+	}
+}
+
 type loginFlowStub struct {
 	savedLoginStub
 	saved bool

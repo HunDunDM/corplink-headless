@@ -61,6 +61,17 @@ func getVPNList(ctx context.Context, cli State) (*proto.VpnListResponse, error) 
 	}
 }
 
+func requireVPNList(ctx context.Context, cli State) error {
+	resp, err := getVPNList(ctx, cli)
+	if err != nil {
+		return fmt.Errorf("GetVpnList failed: %w", err)
+	}
+	if resp.GetCode() != 0 {
+		return fmt.Errorf("GetVpnList %w", vpnRejection(resp.GetCode()))
+	}
+	return nil
+}
+
 func connectVPN(ctx context.Context, cli State) error {
 	resp, err := cli.ConnectVpn(ctx, &proto.ConnectVpnRequest{
 		Server: int32(cli.GetVPNServerID()), // -1 means auto
@@ -103,12 +114,8 @@ func connectVPNWithRetry(ctx context.Context, cli State) error {
 		if err := waitForPoll(ctx, delay); err != nil {
 			return fmt.Errorf("failed to connect: %w", err)
 		}
-		resp, err := getVPNList(ctx, cli)
-		if err != nil {
-			return fmt.Errorf("failed to refresh VPN list: %w", err)
-		}
-		if resp.GetCode() != 0 {
-			return fmt.Errorf("GetVpnList %w", vpnRejection(resp.GetCode()))
+		if err := requireVPNList(ctx, cli); err != nil {
+			return err
 		}
 	}
 }
@@ -134,12 +141,8 @@ func vpnStatus(ctx context.Context, cli State) (proto.VpnStatus, error) {
 }
 
 func connect(ctx context.Context, cli State) error {
-	resp, err := getVPNList(ctx, cli)
-	if err != nil {
-		return fmt.Errorf("failed to list VPNs: %w", err)
-	}
-	if resp.GetCode() != 0 {
-		return fmt.Errorf("GetVpnList %w", vpnRejection(resp.GetCode()))
+	if err := requireVPNList(ctx, cli); err != nil {
+		return err
 	}
 	if err := connectVPNWithRetry(ctx, cli); err != nil {
 		return err

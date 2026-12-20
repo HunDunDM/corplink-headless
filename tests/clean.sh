@@ -33,6 +33,7 @@ set -eu
 [ "$#" = 3 ] && [ "$1" = clean ] && [ "$3" = io.github.overvenus.corplink-headless.managed=true ] || exit 90
 echo "$2 resources" >> "$cleanup_log"
 if [ "$2" = docker ]; then exit "${docker_cleanup_status:-0}"; fi
+exit "${apple_cleanup_status:-0}"
 SH
 
 cat > "$test_dir/apple-launch-agent.sh" <<'SH'
@@ -67,6 +68,9 @@ test "$(cat "$cleanup_log")" = "$(printf '%s\n' 'docker resources' 'Apple startu
 
 remote_clean
 test "$(cat "$cleanup_log")" = "$both_engines"
+
+if apple_cleanup_status=1 clean; then exit 1; fi
+test "$(cat "$cleanup_log")" = "$(printf '%s\n' 'docker resources' 'container resources')"
 
 if docker_cleanup_status=1 clean; then exit 1; fi
 test "$(cat "$cleanup_log")" = "$both_engines"

@@ -49,7 +49,6 @@ type client struct {
 	client    *dns.Client
 	upstreams []upstream
 	current   int
-	connIndex int
 }
 
 // Start starts the IPv4 UDP and TCP listeners used by the iptables redirect.
@@ -95,10 +94,6 @@ func newClient() *client {
 	return newClientWithUpstreams(dotUpstreams)
 }
 
-func newClientFor(address, serverName string) *client {
-	return newClientWithUpstreams([]upstream{{address: address, serverName: serverName}})
-}
-
 func newClientWithUpstreams(upstreams []upstream) *client {
 	return &client{client: &dns.Client{
 		Net:     "tcp-tls",
@@ -107,7 +102,7 @@ func newClientWithUpstreams(upstreams []upstream) *client {
 		TLSConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12,
 		},
-	}, upstreams: append([]upstream(nil), upstreams...), connIndex: -1}
+	}, upstreams: append([]upstream(nil), upstreams...)}
 }
 
 func (s *Server) serve(server *dns.Server) {
@@ -180,13 +175,9 @@ func (c *client) exchange(ctx context.Context, request *dns.Msg) (*dns.Msg, erro
 		}
 		index := (start + attempt) % len(c.upstreams)
 		endpoint := c.upstreams[index]
-		if c.conn != nil && c.connIndex != index {
-			_ = c.conn.Close()
-			c.conn = nil
-		}
-		c.client.TLSConfig.ServerName = endpoint.serverName
 		requestContext, cancel := context.WithTimeout(ctx, queryTimeout)
 		if c.conn == nil {
+			c.client.TLSConfig.ServerName = endpoint.serverName
 			conn, err := c.client.DialContext(requestContext, endpoint.address)
 			if err != nil {
 				cancel()
@@ -195,7 +186,6 @@ func (c *client) exchange(ctx context.Context, request *dns.Msg) (*dns.Msg, erro
 				continue
 			}
 			c.conn = conn
-			c.connIndex = index
 		}
 		response, _, err := c.client.ExchangeWithConnContext(requestContext, request, c.conn)
 		cancel()
@@ -205,7 +195,6 @@ func (c *client) exchange(ctx context.Context, request *dns.Msg) (*dns.Msg, erro
 		}
 		_ = c.conn.Close()
 		c.conn = nil
-		c.connIndex = -1
 		lastErr = fmt.Errorf("query DNS-over-TLS upstream %s: %w", endpoint.address, err)
 		c.current = (index + 1) % len(c.upstreams)
 	}
@@ -219,5 +208,4 @@ func (c *client) close() {
 		_ = c.conn.Close()
 		c.conn = nil
 	}
-	c.connIndex = -1
 }

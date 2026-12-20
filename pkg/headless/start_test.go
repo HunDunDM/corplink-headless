@@ -209,16 +209,23 @@ func TestBackgroundStartWithSavedLogin(t *testing.T) {
 	})
 }
 
-type expiredLoginStub struct{ savedLoginStub }
-
-func (*expiredLoginStub) GetVpnList(context.Context, *proto.EmptyRequest, ...grpc.CallOption) (*proto.VpnListResponse, error) {
-	return &proto.VpnListResponse{Code: 101}, nil
-}
-
-func TestBackgroundStartWithExpiredLogin(t *testing.T) {
-	client := &Client{CorpLinkClient: &expiredLoginStub{}}
-	err := client.Run(WithInteraction(t.Context(), &startSession{}))
-	if err == nil || !strings.Contains(err.Error(), "make destroy") {
-		t.Fatalf("expected a request to recreate the container without fetching a QR code, got %v", err)
+func TestBackgroundLoginDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		code     int32
+		message  string
+		recreate bool
+	}{
+		{101, "saved login expired (101)", true},
+		{vpnListNotReady, "VPN list is not ready (20210032)", false},
+		{403, "GetVpnList code 403", false},
+	} {
+		stub := &vpnListStub{replyCode: tc.code}
+		client := &Client{CorpLinkClient: stub}
+		err := client.Run(WithInteraction(t.Context(), &startSession{}))
+		if err == nil || !strings.Contains(err.Error(), tc.message) || strings.Contains(err.Error(), "sensitive") ||
+			strings.Contains(err.Error(), "make destroy") != tc.recreate || IsTemporary(err) ||
+			stub.calls != 1 || stub.connects != 0 || stub.matches != 1 {
+			t.Fatalf("code=%d error=%v lists=%d connects=%d", tc.code, err, stub.calls, stub.connects)
+		}
 	}
 }

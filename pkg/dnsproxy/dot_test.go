@@ -86,6 +86,10 @@ func startTestDoTServer(t *testing.T, handler dns.Handler) (string, *x509.CertPo
 	return listener.Addr().String(), pool
 }
 
+func newClientFor(address, serverName string) *client {
+	return newClientWithUpstreams([]upstream{{address: address, serverName: serverName}})
+}
+
 func TestNewClientUsesDNSOverTLS(t *testing.T) {
 	client := newClient()
 	if client.client.Net != "tcp-tls" {
@@ -199,7 +203,11 @@ func TestClientFallsBackToNextUpstream(t *testing.T) {
 	if _, err := client.exchange(t.Context(), request); err != nil {
 		t.Fatalf("exchange() error = %v", err)
 	}
-	if firstRequests.Load() != 1 || secondRequests.Load() != 1 {
-		t.Fatalf("upstream requests = %d and %d, want one request on each", firstRequests.Load(), secondRequests.Load())
+	conn := client.conn
+	if _, err := client.exchange(t.Context(), request); err != nil {
+		t.Fatalf("second exchange failed: %v", err)
+	}
+	if conn == nil || client.conn != conn || firstRequests.Load() != 1 || secondRequests.Load() != 2 {
+		t.Fatalf("expected reuse of the fallback connection, requests = %d and %d", firstRequests.Load(), secondRequests.Load())
 	}
 }

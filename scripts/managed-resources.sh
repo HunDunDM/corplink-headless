@@ -22,7 +22,10 @@ apple_env_entry() {
 }
 
 apple_managed() {
-    owned="$(apple_managed_label "$1" "$managed_key" 2>/dev/null)" || return 1
+    owned="$(apple_managed_label "$1" "$managed_key" 2>/dev/null)" || {
+        echo "Cannot verify the management label for container $2. Check container inspect $2 and retry." >&2
+        exit 1
+    }
     [ "$owned" = true ]
 }
 
@@ -192,7 +195,7 @@ case "$action:$runtime" in
         all="$(apple_containers)"
         if printf '%s\n' "$all" | grep -Fxq -- "$name"; then
             details="$(run_runtime container inspect "$name")"
-            if ! apple_managed "$details"; then
+            if ! apple_managed "$details" "$name"; then
                 echo "Container $name is outside this project's management." >&2
                 exit 1
             fi
@@ -249,12 +252,10 @@ if [ "$action" = start ] || [ "$action" = restart ]; then
 fi
 
 cleanup_apple_containers() {
-    case "$action" in
-        stop|destroy) sh ./scripts/apple-launch-agent.sh proxy-remove "$name" ;;
-    esac
     if ! command -v container >/dev/null 2>&1; then
         case "$action" in
             stop|destroy)
+                sh ./scripts/apple-launch-agent.sh proxy-remove "$name"
                 echo "Cannot $action $name. Add the Apple container CLI to PATH and retry make $action." >&2
                 exit 1 ;;
         esac
@@ -262,21 +263,26 @@ cleanup_apple_containers() {
         exit 0
     fi
     if ! run_runtime container system status >/dev/null 2>&1; then
+        case "$action" in
+            stop|destroy) sh ./scripts/apple-launch-agent.sh proxy-remove "$name" ;;
+        esac
         echo 'Apple container services are unavailable. Start your Apple container engine and retry resource cleanup.' >&2
         exit 1
     fi
     all="$(apple_containers)"
+    case "$action" in
+        stop|destroy)
+            if ! printf '%s\n' "$all" | grep -Fxq -- "$name"; then
+                sh ./scripts/apple-launch-agent.sh proxy-remove "$name"
+                return
+            fi
+            all=$name ;;
+    esac
     while IFS= read -r id; do
         [ -n "$id" ] || continue
-        case "$action" in
-            clean|uninstall) ;;
-            *) [ "$id" = "$name" ] || continue ;;
-        esac
         details="$(run_runtime container inspect "$id")"
-        apple_managed "$details" || continue
-        case "$action" in
-            clean|uninstall) sh ./scripts/apple-launch-agent.sh proxy-remove "$id" ;;
-        esac
+        apple_managed "$details" "$id" || continue
+        sh ./scripts/apple-launch-agent.sh proxy-remove "$id"
         running="$(run_runtime container list --quiet)"
         if printf '%s\n' "$running" | grep -Fxq -- "$id"; then
             run_runtime container stop "$id"

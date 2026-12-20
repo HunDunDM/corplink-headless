@@ -19,20 +19,17 @@ prepare_chain() {
     fi
 }
 
-ensure_nat_jump() {
-    parent=$1
-    chain=$2
-    if ! iptables -t nat -C "$parent" -j "$chain" >/dev/null 2>&1; then
-        iptables -t nat -A "$parent" -j "$chain"
+ensure_jump() {
+    table=$1
+    parent=$2
+    chain=$3
+    if iptables -t "$table" -C "$parent" -j "$chain" >/dev/null 2>&1; then
+        return 0
     fi
-}
-
-ensure_filter_jump() {
-    parent=$1
-    chain=$2
-    if ! iptables -t filter -C "$parent" -j "$chain" >/dev/null 2>&1; then
-        iptables -t filter -I "$parent" 1 -j "$chain"
-    fi
+    case "$table" in
+        nat) iptables -t nat -A "$parent" -j "$chain" ;;
+        filter) iptables -t filter -I "$parent" 1 -j "$chain" ;;
+    esac
 }
 
 # Keep ordinary DNS leaving the physical container interface on the local DoT
@@ -65,7 +62,7 @@ prepare_chain nat CORPLINK_DNS
 for protocol in udp tcp; do
     iptables -t nat -A CORPLINK_DNS -o "${default_interface}" -p "$protocol" --dport 53 -j DNAT --to-destination "${default_address}:1053"
 done
-ensure_nat_jump OUTPUT CORPLINK_DNS
+ensure_jump nat OUTPUT CORPLINK_DNS
 
 # The DNS proxy listens on all IPv4 addresses so DNAT can target the physical
 # address. Only packets re-entering from loopback are allowed to reach it.
@@ -73,6 +70,6 @@ prepare_chain filter CORPLINK_DNS
 for protocol in udp tcp; do
     iptables -t filter -A CORPLINK_DNS -p "$protocol" --dport 1053 ! -i lo -j REJECT
 done
-ensure_filter_jump INPUT CORPLINK_DNS
+ensure_jump filter INPUT CORPLINK_DNS
 
 exec supervisord -n -c /etc/supervisor/supervisord.conf
