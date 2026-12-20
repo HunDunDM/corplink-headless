@@ -2,6 +2,7 @@ package headless
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"time"
@@ -12,8 +13,8 @@ import (
 const maxVPNStatusFailures = 3
 
 var (
-	errVPNDisconnected      = fmt.Errorf("VPN disconnected")
-	errVPNStatusUnavailable = fmt.Errorf("VPN status temporarily unavailable")
+	errVPNDisconnected      = errors.New("VPN disconnected")
+	errVPNStatusUnavailable = errors.New("VPN status temporarily unavailable")
 )
 
 type waitExit struct {

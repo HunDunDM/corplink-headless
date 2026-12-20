@@ -154,7 +154,7 @@ func serveStart(ctx context.Context, path string, run func(context.Context) erro
 }
 
 func runWithTerminal(ctx context.Context, conn net.Conn, run func(context.Context) error) error {
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	session := &startSession{conn: conn, replies: make(chan startReply), cancel: cancel}
@@ -201,7 +201,7 @@ func WaitForVPN(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("could not attach to VPN startup: %w", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	updates := make(chan startUpdate)
@@ -253,7 +253,7 @@ func WaitForVPN(ctx context.Context) error {
 				return errors.New(update.Message)
 			case startEnterCode:
 				if !interactive {
-					return errors.New("VPN verification requires a terminal. Run make destroy, then make start interactively.")
+					return errors.New("VPN verification requires a terminal. Run make destroy, then make start interactively")
 				}
 				// Disable driver echo before the password reader shows its prompt.
 				state, err := term.MakeRaw(terminal)

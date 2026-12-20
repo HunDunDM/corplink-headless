@@ -18,8 +18,8 @@ import (
 func TestStartupPrompt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		server, terminal := net.Pipe()
-		defer server.Close()
-		defer terminal.Close()
+		defer func() { _ = server.Close() }()
+		defer func() { _ = terminal.Close() }()
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
 		done := make(chan error, 1)
@@ -62,7 +62,7 @@ func TestStartupPrompt(t *testing.T) {
 		if err := decoder.Decode(&update); err != nil || update.Phase != startConnected {
 			t.Fatalf("result = %+v, err = %v", update, err)
 		}
-		terminal.Close()
+		_ = terminal.Close()
 		synctest.Wait()
 		close(resume)
 		if err := <-done; err != nil {
@@ -74,7 +74,7 @@ func TestStartupPrompt(t *testing.T) {
 func TestTerminalLossCancelsPendingSignIn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		server, terminal := net.Pipe()
-		defer terminal.Close()
+		defer func() { _ = terminal.Close() }()
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
 		done := make(chan error, 1)
@@ -92,7 +92,7 @@ func TestTerminalLossCancelsPendingSignIn(t *testing.T) {
 				t.Fatalf("update = %+v, err = %v", update, err)
 			}
 		}
-		terminal.Close()
+		_ = terminal.Close()
 		if err := <-done; !errors.Is(err, errTerminalLost) || ctx.Err() != nil {
 			t.Fatalf("sign-in returned %v, parent error = %v", err, ctx.Err())
 		}
@@ -120,7 +120,7 @@ func TestOnlyFirstStartAcceptsTerminal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
