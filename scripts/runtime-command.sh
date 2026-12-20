@@ -6,7 +6,8 @@ print_runtime_command() (
     for argument do
         case "$argument" in
             COMPANY_CODE=*) argument='COMPANY_CODE=<redacted>' ;;
-            GOPROXY=*://*@*) argument='GOPROXY=<redacted>' ;;
+            GOPROXY=direct|GOPROXY=off|GOPROXY=https://proxy.golang.org,direct|GOPROXY=https://goproxy.cn,direct) ;;
+            GOPROXY=*) argument='GOPROXY=<redacted>' ;;
         esac
         case "$argument" in
             ''|*[!a-zA-Z0-9_@%+=:,./-]*)

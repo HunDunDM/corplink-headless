@@ -44,7 +44,8 @@ func main() {
 	}
 	err := run(ctx)
 	if err != nil && !errors.Is(err, context.Canceled) {
-		log.Printf("%s", err)
+		log.Print(err)
+		os.Exit(1)
 	}
 }
 
@@ -74,6 +75,7 @@ func runClient(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	defer cli.Close()
 	return cli.Run(ctx)
 }
 
@@ -87,12 +89,12 @@ func readRPCToken(ctx context.Context) (headless.Token, error) {
 	defer ticker.Stop()
 	for {
 		token, err := headless.NewToken(*rpcConf)
-		if !errors.Is(err, os.ErrNotExist) {
+		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, headless.ErrIncompleteToken) {
 			return token, err
 		}
 		select {
 		case <-ctx.Done():
-			return token, err
+			return token, fmt.Errorf("waiting for RPC credentials: %w", ctx.Err())
 		case <-ticker.C:
 		}
 	}

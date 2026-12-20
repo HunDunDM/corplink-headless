@@ -2,16 +2,13 @@ package headless
 
 import (
 	"context"
-	"errors"
 	"log"
 	"time"
+
+	"github.com/overvenus/corplink-headless/pkg/proto"
 )
 
-var errReconnectVPN = errors.New("reconnect VPN")
-
-type waitExit struct {
-	reconnect <-chan struct{}
-}
+type waitExit struct{}
 
 func WaitExit() Step {
 	return &waitExit{}
@@ -20,22 +17,31 @@ func WaitExit() Step {
 func (s *waitExit) Execute(ctx context.Context, cli State) error {
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
+	previous := proto.VpnStatus_Connected
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-s.reconnect:
-			return errReconnectVPN
 		case <-ticker.C:
-			connected, err := GetVpnStatus(ctx, cli)
+			status, err := vpnStatus(ctx, cli)
 			if ctx.Err() != nil {
 				return nil
 			}
 			if err != nil {
 				log.Printf("failed to get VPN status: %s", err)
+				continue
 			}
-			if !connected {
+			if status == previous {
+				continue
+			}
+			previous = status
+			switch status {
+			case proto.VpnStatus_Disconnected:
 				log.Println("VPN disconnected")
+			case proto.VpnStatus_Connected:
+				log.Println("VPN connected")
+			default:
+				log.Printf("VPN status: %s", status)
 			}
 		}
 	}

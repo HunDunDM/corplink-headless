@@ -13,9 +13,9 @@ With the default `RUNTIME=auto`, the same commands work on both platforms.
   before starting the project, or follow the [Docker setup](#docker-on-macos)
   to use Docker mode.
 
-After updating this checkout, run `make clean` once before `make start` to
-[rebuild from the updated source](#daily-operations). The new container will
-need a fresh Feilian login.
+After updating this checkout, run `make build`, `make destroy`, then
+`make start` to [use the updated source](#daily-operations). The new
+container will need a fresh Feilian login.
 
 ```bash
 make install
@@ -24,17 +24,28 @@ make start
 
 `make install` opens the configuration wizard on a new checkout before installing
 the selected engine. Run `make config` to set up the configuration separately.
-`make start` and `make restart` require an interactive terminal for both input
-and output. `make start` builds the image if needed, starts the container, and
-follows its sign-in. Scan the QR code
+`make start` requires an interactive terminal only when creating a container.
+It builds the image if needed, creates the container, and waits for the VPN
+to connect. Scan the QR code
 with the Feilian app if it appears. If your company requires VPN verification,
-approve the push in the app or enter the requested code in the same terminal.
+approve the push in the app or enter the six-digit code in the same terminal.
+Invalid formats are rejected locally. For SMS or email, type `resend` after
+one minute to request a new code. The client submits at most three codes per
+verification round and stops immediately if Feilian reports an attempt limit.
 When the VPN is connected, the command returns and the proxy continues running
 in the background.
 
-Running `make start` again uses the saved login and prompts only for steps that
-Feilian requires. If you close the terminal during sign-in, run `make start`
-again to resume. Use `make stop` to stop the container.
+If the container is already running, `make start` reports that and exits
+successfully without checking the VPN. If the container is stopped, it starts
+with its saved login in the background. Neither case prompts for verification
+or waits for VPN connectivity. Use `make stop` to stop the container.
+
+**Sign-in is interactive only once per container.** If sign-in is interrupted
+or the VPN stops working, [recreate the container](#sign-in-again).
+
+Each sign-in attempt has a ten-minute deadline. Unscanned QR codes refresh
+after one minute. Once scanned, confirm on the phone within the remaining
+sign-in time. Three consecutive transient RPC failures stop polling.
 
 In Apple container mode, `make start` stops the running BuildKit VM before
 starting the proxy. The builder and its cache stay available for the next build.
@@ -42,6 +53,25 @@ starting the proxy. The builder and its cache stay available for the next build.
 Configure your client to use **HTTP or SOCKS5 at `127.0.0.1:8888`**. Docker and
 Apple container both publish the shared proxy port on the host's loopback
 interface by default. Only clients on the host can use this published address.
+
+## Sign in again
+
+Recreate the container if you closed the terminal before sign-in finished,
+Feilian requires another QR scan or verification code, or the container is
+running but the VPN failed to connect or disconnected. Both `make restart`
+and `make stop` followed by `make start` reuse the existing container and
+cannot reopen the sign-in prompt.
+
+Run these commands in order from an interactive terminal, using the same
+runtime and container name for both commands.
+
+```bash
+make destroy
+make start
+```
+
+`make destroy` clears the selected container's saved login and keeps the
+image. `make start` creates a new container and waits for you to sign in.
 
 ## Route selected destinations through the SOCKS5 proxy
 
@@ -82,36 +112,48 @@ through the client and check its connection log for the `Corplink` proxy.
 
 ```bash
 make config                         # create or repair config.env
-make start                          # start the container and wait for the VPN
+make start                          # start the container and sign in on creation
 make status                         # supervised services
 make shell                          # shell inside the container
 make stop                           # stop the container and keep the saved login
 make restart                        # stop, then start with the saved login
 make upgrade                        # upgrade Apple container or show Docker Desktop instructions
-make clean                          # remove project resources and old startup entries across local engines
-make destroy                        # remove the container and locally built images
+make destroy                        # remove the selected container and keep images
+make clean                          # remove managed containers, unused images and startup entries across local engines
 make uninstall                      # clean up project resources and uninstall an empty macOS engine
 ```
 
 `make stop` preserves the container's filesystem and Feilian login state.
 With Docker, it also disables the restart policy so the container stays
 stopped after a Docker daemon restart. `make start` restores `--restart=always`
-after successfully starting the container. `make restart` runs `make stop`
-followed by `make start` if the stop succeeds.
+after successfully starting the container. `make restart` checks the image and
+configuration before stopping and starting the container. If the settings
+have changed, the running container stays up. For an existing container,
+success means the container started. The VPN may still be connecting or
+may have failed.
 
-`make clean` checks the local Docker engine and, on macOS, Apple container.
-It uses project labels to find containers and unused build images, so it works
-even after the container name, image tag, or `RUNTIME` changes. For older
-images without a recorded build reference, it recognizes the historical
-default tag `corplink-headless:local`. Removing a container clears its saved
-Feilian login. On macOS it also removes the project's Apple container
-LaunchAgents, even when that engine is stopped.
+`make destroy` removes only the named managed container in the selected
+runtime and its Apple proxy LaunchAgent, if applicable. This clears its
+saved login. The next `make start` reuses the image if available. Run
+`make build` **before** `make destroy` to update the image from source
+while keeping the existing container if the build fails.
+
+`make clean` works without `config.env`. It checks Docker on the active
+local Unix socket and, on macOS, Apple container. It removes all containers
+and unused images labeled `io.github.overvenus.corplink-headless.managed=true`,
+including older builds under other names. **Aliases and derived images or
+containers that inherit this label are also in scope.** Resources without
+the label are left alone. On macOS it also removes the project's Apple
+container LaunchAgents, even when that engine is stopped.
 If an engine is unavailable, start it and rerun `make clean` to remove its
-containers and images. Docker cleanup uses the active local Unix socket.
+containers and images.
 
 With Apple container, `make stop` removes the proxy LaunchAgent even if the
 container has already been deleted. `make uninstall` runs `make clean` first
-and then handles uninstallation for the selected runtime. It lists remaining
+and then cleans managed resources in the selected runtime before checking
+whether it can uninstall the engine. In Docker mode, `make destroy` and
+this second cleanup step also apply to a selected **remote** Docker engine.
+`make uninstall` lists remaining
 containers and images, as well as persistent volumes in Apple container mode,
 with commands you can run to remove individual resources.
 Run only the commands for resources you no longer use, then rerun
@@ -123,7 +165,9 @@ For a Docker builder managed by Buildx, use `docker buildx ls` to find the
 builder and `docker buildx rm BUILDER` to remove its registration and container.
 
 On macOS, with an empty engine and no volumes, Apple container mode stops the
-engine and uninstalls the running installation. Both Homebrew and official
+engine and verifies that the API server is unregistered before uninstalling.
+If this check fails, the installation and data directory are retained.
+Both Homebrew and official
 `.pkg` uninstalls delete the default Apple container data directory, including
 service images, BuildKit caches, and kernels, and remove user settings.
 For Homebrew, `make uninstall` also unregisters the login service.
@@ -143,7 +187,9 @@ runtime (default `auto`), and Go module proxy (default `proxy.golang.org`, with
 same check before operating. The wizard fills missing or invalid settings,
 keeps valid values, and saves `config.env` before the command continues. Edit
 `config.env` with unquoted `KEY=value` assignments to change valid settings or
-set a custom `GOPROXY`.
+set a custom `GOPROXY`. Proxy URLs must omit usernames and passwords because
+`GOPROXY` is passed to the image builder as a build argument. The same URL
+and port checks apply to environment and Make command-line overrides.
 
 Only the eight settings in `config.env.example` are accepted. Omit a setting
 to use its default or prompt. Explicitly empty values are rejected, including
@@ -180,9 +226,9 @@ If an unmanaged container from an older checkout already uses the same name,
 choose another `CONTAINER_NAME` or rename the old container before starting
 this one.
 
-An existing container keeps its image, company code and published address. If
-these differ from the current settings, `make start` reports the mismatch and
-leaves the container as it is. Restore the original setting or image to keep
+An existing container keeps its image, company code and published address.
+Before resuming a stopped container, `make start` checks these settings and
+leaves it stopped if they differ. Restore the original setting or image to keep
 the saved login. To apply the new settings, run `make destroy` and then
 `make start` with the same runtime and any other Make variable overrides.
 Recreating the container clears its saved login state.
@@ -240,8 +286,8 @@ make install RUNTIME=container
 
 `make start` registers a separate proxy LaunchAgent. At login, the agent waits
 for the Apple container service to become ready, then starts the existing
-container. It also restarts the container if it exits. If Feilian asks for a new
-QR scan or verification, run `make start` from a terminal to complete it.
+container. It also restarts the container if it exits. If Feilian requires
+interactive sign-in again, run `make destroy` followed by `make start`.
 
 ### Upgrading Apple container
 
@@ -265,6 +311,8 @@ bundles. New containers use the updated default.
 
 If the Homebrew upgrade fails, the command attempts to restore the previous
 pin and running state using the installed formula.
+Upgrade requires a verifiable engine status. If the API server is registered
+but unresponsive, restore it or stop it explicitly before retrying.
 
 ### Switching to Homebrew
 
@@ -317,8 +365,10 @@ application headers are retained. HTTPS CONNECT traffic remains encrypted.
 
 ## Testing
 
-Run `make test` with Docker available to check the shared proxy port, header
-filtering and local lifecycle scripts. Run `mise exec go@1.27.4 -- go test ./...`
+Run `make test` with Docker, Python 3 and `jq` available to check the shared
+proxy port, header filtering and local lifecycle scripts. Apple runtime tests
+use a simulated CLI and require no Apple container installation.
+Run `mise exec go@1.27.4 -- go test ./...`
 to check VPN connection polling, error handling, and verification-code retries.
 
 ## Acknowledgments

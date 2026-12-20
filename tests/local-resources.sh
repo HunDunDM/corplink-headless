@@ -11,12 +11,13 @@ cat > "$test_dir/docker" <<'SH'
 #!/bin/sh
 set -eu
 
-case "$1 $2" in
+case "$1 ${2:-}" in
+    'info ') ;;
     'container ls')
         case "$*" in
             'container ls --all --quiet --filter ancestor=sha256:project')
                 if [ "${image_in_use:-0}" = 1 ]; then echo unrelated-container; fi ;;
-            'container ls --all --quiet --filter ancestor=sha256:another') ;;
+            'container ls --all --quiet --filter ancestor=sha256:'*) ;;
             *)
                 if [ "${existing_container:-0}" = 1 ]; then echo 'container-id corplink'; fi
                 if [ "${other_resources:-0}" = 1 ]; then echo 'another-id another-container'; fi ;;
@@ -33,7 +34,8 @@ case "$1 $2" in
         esac
         ;;
     'image ls')
-        printf '%s\n' 'corplink-headless:local' 'user-alias:manual' 'legacy:local' 'shared:local'
+        [ "${forbid_images:-0}" = 0 ] || exit 90
+        printf '%s\n' 'corplink-headless:local' 'user-alias:manual' 'legacy:local' 'shared:local' 'sha256:dangling'
         if [ "${other_resources:-0}" = 1 ]; then echo 'another-image:local'; fi
         ;;
     'image inspect')
@@ -42,15 +44,11 @@ case "$1 $2" in
             exit 0
         fi
         case "$5" in
-            corplink-headless:local|user-alias:manual)
-                if [ "${legacy_default:-0}" = 1 ]; then
-                    echo 'sha256:project|true|'
-                else
-                    echo 'sha256:project|true|docker.io/library/corplink-headless:local'
-                fi ;;
-            legacy:local) echo 'sha256:legacy|true|' ;;
-            shared:local) echo 'sha256:shared|false|' ;;
-            another-image:local) echo 'sha256:another|true|another-image:local' ;;
+            corplink-headless:local|user-alias:manual) echo 'sha256:project|true' ;;
+            legacy:local) echo 'sha256:legacy|true' ;;
+            shared:local) echo 'sha256:shared|false' ;;
+            sha256:dangling) echo 'sha256:dangling|true' ;;
+            another-image:local) echo 'sha256:another|true' ;;
             *) exit 1 ;;
         esac
         ;;
@@ -70,23 +68,17 @@ SH
 chmod +x "$test_dir/docker"
 
 destroy() {
-    PATH="$test_dir:$PATH" sh "$repo_root/scripts/local-resources.sh" destroy docker corplink \
-        io.github.overvenus.corplink-headless.managed=true legacy:local
+    PATH="$test_dir:$PATH" forbid_images=1 sh "$repo_root/scripts/local-resources.sh" destroy docker corplink \
+        io.github.overvenus.corplink-headless.managed=true
 }
 
 : > "$resource_log"
-destroy
-test "$(cat "$resource_log")" = corplink-headless:local
-
-: > "$resource_log"
-if image_in_use=1 destroy 2> "$test_dir/errors"; then
-    echo 'Expected cleanup to report the image still in use.' >&2
-    exit 1
-fi
-grep -Fq 'corplink-headless:local is in use by another container' "$test_dir/errors"
+other_resources=1 destroy
 test ! -s "$resource_log"
+existing_container=1 other_resources=1 destroy
+test "$(cat "$resource_log")" = "$(printf '%s\n' stopped removed-container)"
 
-echo 'Local resource cleanup preserves user aliases and images in use.'
+echo 'Destroy removes only the named container and skips image cleanup.'
 
 clean() {
     PATH="$test_dir:$PATH" sh "$repo_root/scripts/local-resources.sh" clean docker \
@@ -95,27 +87,27 @@ clean() {
 
 : > "$resource_log"
 existing_container=1 other_resources=1 clean
-test "$(cat "$resource_log")" = "$(printf '%s\n' stopped removed-container stopped-another removed-another corplink-headless:local another-image:local)"
-
-: > "$resource_log"
-legacy_default=1 clean
-test "$(cat "$resource_log")" = corplink-headless:local
+test "$(cat "$resource_log")" = "$(printf '%s\n' stopped removed-container stopped-another removed-another corplink-headless:local user-alias:manual legacy:local sha256:dangling another-image:local)"
 
 : > "$resource_log"
 image_in_use=1 clean 2> "$test_dir/errors"
 grep -Fq 'corplink-headless:local is in use by another container' "$test_dir/errors"
-test ! -s "$resource_log"
+test "$(cat "$resource_log")" = "$(printf '%s\n' legacy:local sha256:dangling)"
 
-echo 'Clean finds project resources across names and preserves aliases and images in use.'
+echo 'Clean removes managed aliases and old builds but preserves images in use.'
 
 start() {
-    PATH="$test_dir:$PATH" existing_container=1 DEVICE_HOSTNAME=ubuntu PROXY_BIND=127.0.0.1 \
+    PATH="$test_dir:$PATH" existing_container=1 container_running="${container_running:-false}" DEVICE_HOSTNAME=ubuntu PROXY_BIND=127.0.0.1 \
         company_code="$1" proxy_port="$2" old_image="$3" \
         sh "$repo_root/scripts/local-resources.sh" start docker corplink \
         io.github.overvenus.corplink-headless.managed=true corplink-headless:local
 }
 
 : > "$resource_log"
+container_running=true start changed 9999 sha256:older > "$test_dir/result" 2> "$test_dir/commands"
+grep -Fq 'Container corplink is already running' "$test_dir/result"
+if grep -Eq 'run: docker (image|exec|start|update)' "$test_dir/commands"; then exit 1; fi
+test ! -s "$resource_log"
 start examplecorp 8888 sha256:project
 test "$(cat "$resource_log")" = "$(printf '%s\n' started --restart=always)"
 
@@ -136,10 +128,36 @@ test ! -s "$resource_log"
 
 echo 'Local resource startup preserves containers with stale configuration.'
 
+# Existing containers support unattended start and restart at the Make entry point.
+mkdir "$test_dir/scripts"
+cp "$repo_root/Makefile" "$test_dir/"
+for script in check-config local-resources runtime-command; do
+    cp "$repo_root/scripts/$script.sh" "$test_dir/scripts/"
+done
+printf '%s\n' COMPANY_CODE=examplecorp PROXY_PORT=8888 RUNTIME=docker GOPROXY=direct \
+    CONTAINER_NAME=corplink > "$test_dir/config.env"
+unattended() (
+    cd "$test_dir"
+    env -i PATH="$test_dir:$PATH" HOME="$test_dir" resource_log="$resource_log" existing_container=1 \
+        container_running="$1" old_image="${3:-sha256:project}" make "$2" </dev/null > result 2> commands
+)
+unattended true start
+grep -Fq 'Container corplink is already running' "$test_dir/result"
+test ! -s "$resource_log"
+if unattended true restart sha256:older; then exit 1; fi
+grep -Fq 'different image' "$test_dir/commands"
+test ! -s "$resource_log"
+unattended true restart
+test "$(cat "$resource_log")" = "$(printf '%s\n' --restart=no stopped started --restart=always)"
+: > "$resource_log"
+unattended false restart
+test "$(cat "$resource_log")" = "$(printf '%s\n' --restart=no started --restart=always)"
+if grep -Fq 'docker exec' "$test_dir/commands"; then exit 1; fi
+
 stop() {
     PATH="$test_dir:$PATH" existing_container=1 container_running="$1" \
         sh "$repo_root/scripts/local-resources.sh" stop docker corplink \
-        io.github.overvenus.corplink-headless.managed=true corplink-headless:local
+        io.github.overvenus.corplink-headless.managed=true
 }
 
 : > "$resource_log"

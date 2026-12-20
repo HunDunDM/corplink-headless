@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"strings"
 	"testing"
@@ -135,14 +136,12 @@ func TestConnectVPNWithVerification(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
-		session := &startSession{changed: make(chan struct{})}
-		session.publish(startProgress, "Connecting VPN", nil)
 		server, terminal := net.Pipe()
+		defer server.Close()
 		defer terminal.Close()
 		if err := terminal.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
 			t.Fatal(err)
 		}
-		go session.serve(ctx, server)
 
 		client := &mfaConnectionStub{vpnConnectionStub: vpnConnectionStub{
 			status: func(context.Context, int) (*proto.VpnStatusResponse, error) {
@@ -150,7 +149,11 @@ func TestConnectVPNWithVerification(t *testing.T) {
 			},
 		}}
 		done := make(chan error, 1)
-		go func() { done <- Connect().Execute(context.WithValue(ctx, startSessionKey{}, session), client) }()
+		go func() {
+			done <- runWithTerminal(ctx, server, func(ctx context.Context) error {
+				return Connect().Execute(ctx, client)
+			})
+		}()
 
 		decoder, encoder := json.NewDecoder(terminal), json.NewEncoder(terminal)
 		for _, code := range []string{"000000", "012345"} {
@@ -163,6 +166,10 @@ func TestConnectVPNWithVerification(t *testing.T) {
 			if err := encoder.Encode(startReply{ID: update.ID, Value: code}); err != nil {
 				t.Fatal(err)
 			}
+		}
+		var update startUpdate
+		if err := decoder.Decode(&update); err != nil || update.Phase != startProgress {
+			t.Fatalf("verification result = %+v, err = %v", update, err)
 		}
 		if err := <-done; err != nil {
 			t.Fatal(err)
@@ -186,6 +193,39 @@ func TestInitialVPNConnectionStatusDeadline(t *testing.T) {
 		}
 		if elapsed := time.Since(start); elapsed != time.Minute {
 			t.Errorf("elapsed time = %s, wanted 1 minute", elapsed)
+		}
+	})
+}
+
+func TestWaitExitLogsStatusChanges(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var output strings.Builder
+		defer log.SetOutput(log.Writer())
+		log.SetOutput(&output)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		states := []proto.VpnStatus{
+			proto.VpnStatus_Reasserting, proto.VpnStatus_Connecting,
+			proto.VpnStatus_Disconnecting, proto.VpnStatus_Disconnected,
+			proto.VpnStatus_Disconnected, proto.VpnStatus_Connected,
+		}
+		client := &vpnConnectionStub{status: func(_ context.Context, check int) (*proto.VpnStatusResponse, error) {
+			if check == 1 {
+				return nil, errors.New("RPC failed")
+			}
+			if check > len(states)+1 {
+				cancel()
+				return nil, ctx.Err()
+			}
+			return &proto.VpnStatusResponse{Data: &proto.VpnStatusInfo{Status: states[check-2]}}, nil
+		}}
+		if err := WaitExit().Execute(ctx, client); err != nil {
+			t.Fatal(err)
+		}
+		for _, message := range []string{"failed to get VPN status", "Reasserting", "Connecting", "Disconnecting", "VPN disconnected", "VPN connected"} {
+			if strings.Count(output.String(), message) != 1 {
+				t.Errorf("expected one %q in %q", message, output.String())
+			}
 		}
 	})
 }
@@ -220,5 +260,18 @@ func TestGetVpnStatusMissingData(t *testing.T) {
 	connected, err := GetVpnStatus(t.Context(), client)
 	if connected || err == nil || !strings.Contains(err.Error(), "no VPN status data") {
 		t.Fatalf("GetVpnStatus() = %t, %v, expected a missing status error", connected, err)
+	}
+}
+
+type rejectedVPNList struct{ vpnConnectionStub }
+
+func (*rejectedVPNList) GetVpnList(context.Context, *proto.EmptyRequest, ...grpc.CallOption) (*proto.VpnListResponse, error) {
+	return &proto.VpnListResponse{Code: 403, Message: "sensitive"}, nil
+}
+
+func TestVPNListRejection(t *testing.T) {
+	err := Connect().Execute(t.Context(), &rejectedVPNList{})
+	if err == nil || !strings.Contains(err.Error(), "403") || strings.Contains(err.Error(), "sensitive") {
+		t.Fatalf("unexpected list failure: %v", err)
 	}
 }

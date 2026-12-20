@@ -8,11 +8,14 @@ ARG CORPLINK_DEB_ARM64_URL="https://cdn.isealsuite.com/linux/FeiLian_Linux_arm64
 # Extract architecture-specific corplink-service from the official package.
 RUN set -eux; \
     case "${TARGETARCH}" in \
-      amd64) deb_url="${CORPLINK_DEB_AMD64_URL}" ;; \
-      arm64) deb_url="${CORPLINK_DEB_ARM64_URL}" ;; \
+      amd64) deb_url="${CORPLINK_DEB_AMD64_URL}"; \
+             checksum=bf73da26b0ac15e0d7275459af9777aa4a52f8b46ce0b8aee4fe1fb8e31cb278 ;; \
+      arm64) deb_url="${CORPLINK_DEB_ARM64_URL}"; \
+             checksum=790e0d24dd69b4e586e80dbbf74012a68fb6e3daedb0f28791b48374f03c2c52 ;; \
       *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
     esac; \
     wget --no-verbose --timeout=30 --tries=3 -O corplink.deb "${deb_url}"; \
+    printf '%s  corplink.deb\n' "$checksum" | sha256sum -c -; \
     dpkg-deb -x corplink.deb /tmp/feilian; \
     install -D -m 0755 /tmp/feilian/opt/apps/com.volcengine.feilian/files/corplink-service /out/corplink-service; \
     rm -rf /tmp/feilian corplink.deb

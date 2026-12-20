@@ -86,6 +86,7 @@ remove_apple_user_settings() {
 
 case "$1" in
     container)
+        . "$(dirname "$0")/apple-runtime.sh"
         if ! containers="$(run_runtime container list --all --quiet)" || ! images="$(run_runtime container image list --quiet)"; then
             echo 'Kept Apple container installed because its container and image inventory could not be verified.' >&2
             exit 1
@@ -218,8 +219,8 @@ EOF
             run_runtime brew services stop container
         fi
         run_runtime container system stop
-        if run_runtime container system status >/dev/null 2>&1; then
-            echo 'Kept Apple container installed because its engine is still running.' >&2
+        if ! apple_container_require_stopped container "$status_format"; then
+            echo 'Kept Apple container installed because engine shutdown could not be verified.' >&2
             exit 1
         fi
         case "$installation" in

@@ -22,23 +22,59 @@ const (
 	maxCodeAttempts = 3
 )
 
-type mfaResponse struct {
-	Code int `json:"code"`
-	Data struct {
-		Types    []string `json:"types"`
-		VPNTypes []string `json:"vpn_types"`
-		VPNType  string   `json:"vpn_type"`
-	} `json:"data"`
+type mfaMethods struct {
+	Types    []string `json:"types"`
+	VPNTypes []string `json:"vpn_types"`
+	VPNType  string   `json:"vpn_type"`
 }
 
 type mfaRejection int
 
+const (
+	mfaWrongCode    mfaRejection = 1005
+	mfaAttemptLimit mfaRejection = 3025
+)
+
 func (e mfaRejection) Error() string {
+	switch e {
+	case mfaWrongCode:
+		return "incorrect verification code (1005)"
+	case mfaAttemptLimit:
+		return "verification attempt limit reached (3025)"
+	case 101:
+		return "login expired (101)"
+	case 403:
+		return "verification not authorized (403)"
+	}
 	return fmt.Sprintf("server rejected the request (%d)", e)
 }
 
-func callMFA(ctx context.Context, cli State, path string, body map[string]string) (mfaResponse, error) {
-	var result mfaResponse
+// Feilian accepts both a {code, data} envelope and a direct payload.
+// Sending and verifying a code can succeed without a response body.
+func decodeMFAResponse(data string) (json.RawMessage, error) {
+	data = strings.TrimSpace(data)
+	if data == "" {
+		return nil, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(data), &fields); err != nil || fields == nil {
+		return nil, errors.New("invalid MFA response")
+	}
+	raw, wrapped := fields["code"]
+	if !wrapped {
+		return json.RawMessage(data), nil
+	}
+	var code *mfaRejection
+	if err := json.Unmarshal(raw, &code); err != nil || code == nil {
+		return nil, errors.New("invalid MFA response code")
+	}
+	if *code != 0 {
+		return nil, *code
+	}
+	return fields["data"], nil
+}
+
+func callMFA(ctx context.Context, cli State, path string, body map[string]string) (json.RawMessage, error) {
 	req := &proto.HttpRequest{Method: "GET"}
 	var query map[string]string
 	if body == nil {
@@ -47,46 +83,37 @@ func callMFA(ctx context.Context, cli State, path string, body map[string]string
 		body["mfa_scene"] = vpnMFAScene
 		data, err := json.Marshal(body)
 		if err != nil {
-			return result, err
+			return nil, err
 		}
 		req.Method, req.Data = "POST", string(data)
 	}
 	u, err := cli.Url(path, query)
 	if err != nil {
-		return result, err
+		return nil, err
 	}
 	req.Url = u
 	resp, err := cli.Http(ctx, req)
 	if err != nil {
-		return result, fmt.Errorf("MFA request failed with gRPC status %s", status.Code(err))
+		return nil, fmt.Errorf("MFA request failed: %w", rpcFailure{err})
+	}
+	if resp == nil {
+		return nil, errors.New("missing MFA RPC response")
 	}
 	if resp.GetCode() != 0 {
-		return result, mfaRejection(resp.GetCode())
+		return nil, mfaRejection(resp.GetCode())
 	}
-	if data := strings.TrimSpace(resp.GetData()); data != "" {
-		if err := json.Unmarshal([]byte(data), &result); err != nil {
-			return result, errors.New("could not decode the MFA response")
-		}
-		if result.Code != 0 {
-			return result, mfaRejection(result.Code)
-		}
-	}
-	return result, nil
+	return decodeMFAResponse(resp.GetData())
 }
 
 func completeMFA(ctx context.Context, cli State) (err error) {
-	session := startupSession(ctx)
-	if session == nil {
-		return errors.New("run make start to complete VPN verification")
+	ui := interactionFrom(ctx)
+	if ui == nil {
+		return errors.New("VPN verification requires an interactive first start")
 	}
-	session.publish(startProgress, "VPN requires two-step verification.", nil)
-	// A background start can reach this point at macOS login. Wait for the
-	// terminal before sending a message or prompting the Feilian app.
-	for !session.watching.Load() {
-		if err := waitForPoll(ctx); err != nil {
-			return err
-		}
+	if err := ui.RequireTerminal(); err != nil {
+		return err
 	}
+	ui.Notify("VPN requires two-step verification.")
 	ctx, cancel := context.WithTimeout(ctx, mfaTimeout)
 	defer cancel()
 	defer func() {
@@ -98,12 +125,16 @@ func completeMFA(ctx context.Context, cli State) (err error) {
 	if err != nil {
 		return fmt.Errorf("failed to load verification methods: %w", err)
 	}
-	types := response.Data.Types
+	var methods mfaMethods
+	if err := json.Unmarshal(response, &methods); err != nil {
+		return errors.New("invalid MFA verification methods")
+	}
+	types := methods.Types
 	if len(types) == 0 {
-		types = response.Data.VPNTypes
+		types = methods.VPNTypes
 	}
 	if len(types) == 0 {
-		types = []string{response.Data.VPNType}
+		types = []string{methods.VPNType}
 	}
 	var available []string
 	for _, method := range types {
@@ -122,7 +153,7 @@ func completeMFA(ctx context.Context, cli State) (err error) {
 			instruction := fmt.Sprintf("Verification method [%s] (Enter for %s): ", strings.Join(available, "/"), method)
 			prompt := instruction
 			for {
-				choice, err := session.prompt(ctx, startChooseMFA, prompt)
+				choice, err := ui.Choose(ctx, prompt)
 				if err != nil {
 					return err
 				}
@@ -137,24 +168,24 @@ func completeMFA(ctx context.Context, cli State) (err error) {
 			}
 		}
 		if method != "push" {
-			return verifyCode(ctx, cli, session, method)
+			return verifyCode(ctx, cli, ui, method)
 		}
-		err := confirmPush(ctx, cli, session)
+		err := confirmPush(ctx, cli, ui)
 		if status.Code(err) != codes.Unimplemented || len(available) == 1 {
 			return err
 		}
 		available = slices.DeleteFunc(available, func(method string) bool { return method == "push" })
-		session.publish(startProgress, "Push is unavailable. Continue with a verification code.", nil)
+		ui.Notify("Push is unavailable. Continue with a verification code.")
 	}
 }
 
-func verifyCode(ctx context.Context, cli State, session *startSession, method string) error {
-	instruction := "Enter the code from the Feilian app: "
+func verifyCode(ctx context.Context, cli State, ui Interaction, method string) error {
+	instruction := "Enter the six-digit code from the Feilian app: "
 	switch method {
 	case "email":
-		instruction = "Enter the email code (or type resend): "
+		instruction = "Enter the six-digit email code (or type resend): "
 	case "mobile":
-		instruction = "Enter the SMS code (or type resend): "
+		instruction = "Enter the six-digit SMS code (or type resend): "
 	}
 	send := func() error {
 		_, err := callMFA(ctx, cli, "/api/mfa/code/send", map[string]string{"code_type": method})
@@ -172,14 +203,11 @@ func verifyCode(ctx context.Context, cli State, session *startSession, method st
 	prompt := instruction
 	var lastRejection error
 	for attempts := 0; attempts < maxCodeAttempts; {
-		code, err := session.prompt(ctx, startEnterCode, prompt)
+		code, err := ui.ReadCode(ctx, prompt)
 		if err != nil {
 			return err
 		}
-		if code == "" {
-			prompt = instruction
-			continue
-		}
+		code = strings.TrimSpace(code)
 		if canResend && strings.EqualFold(code, "resend") {
 			if remaining := mfaResendDelay - time.Since(sentAt); remaining > 0 {
 				prompt = fmt.Sprintf("You can resend in %s. %s", remaining.Round(time.Second), instruction)
@@ -192,36 +220,40 @@ func verifyCode(ctx context.Context, cli State, session *startSession, method st
 			prompt = "New code sent. " + instruction
 			continue
 		}
+		if len(code) != 6 || strings.Trim(code, "0123456789") != "" {
+			prompt = "Expected six digits. " + instruction
+			continue
+		}
 
 		_, err = callMFA(ctx, cli, "/api/mfa/code/verify", map[string]string{"code_type": method, "code": code})
 		if err == nil {
 			return nil
 		}
-		if _, rejected := errors.AsType[mfaRejection](err); !rejected {
+		if !errors.Is(err, mfaWrongCode) {
 			return err
 		}
 		lastRejection = err
 		attempts++
-		prompt = "Code rejected. " + instruction
+		prompt = "Incorrect code. " + instruction
 	}
 	return fmt.Errorf("verification failed after %d attempts: %w", maxCodeAttempts, lastRejection)
 }
 
-func confirmPush(ctx context.Context, cli State, session *startSession) error {
+func confirmPush(ctx context.Context, cli State, ui Interaction) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	stream, err := cli.SendPushConfirm(ctx, &proto.PushConfirmRequest{Scene: vpnMFAScene})
 	if err != nil {
-		return fmt.Errorf("could not start push verification: %w", err)
+		return fmt.Errorf("could not start push verification: %w", rpcFailure{err})
 	}
 	for {
 		response, err := stream.Recv()
 		if err != nil {
-			return fmt.Errorf("push verification did not complete: %w", err)
+			return fmt.Errorf("push verification did not complete: %w", rpcFailure{err})
 		}
 		switch code := response.GetCode(); code {
 		case 0:
-			session.publish(startProgress, "Approve the sign-in in the Feilian app.", nil)
+			ui.Notify("Approve the sign-in in the Feilian app.")
 		case 1:
 			return nil
 		case 2:

@@ -7,15 +7,11 @@ action=$1
 runtime=$2
 case "$action" in
     clean|uninstall) managed_label=$3 ;;
-    *)
-        name=$3
-        managed_label=$4
-        configured_image=$5
-        shift 5
-        ;;
+    start|restart|build) name=$3; managed_label=$4; configured_image=$5; shift 5 ;;
+    stop|destroy) name=$3; managed_label=$4 ;;
+    *) exit 2 ;;
 esac
 managed_key=${managed_label%%=*}
-image_ref_key=${managed_key%.managed}.image-ref
 
 apple_value() {
     printf '%s\n' "$1" | /usr/bin/plutil -extract "$2" raw -o - -
@@ -25,25 +21,10 @@ apple_xml() {
     printf '%s\n' "$1" | /usr/bin/plutil -extract "$2" xml1 -o - -
 }
 
-apple_label() {
-    label_xml="$(apple_xml "$1" "$2" 2>/dev/null)" || return 1
-    printf '%s\n' "$label_xml" | /usr/bin/xmllint --xpath "string(/plist/dict/key[.=\"$3\"]/following-sibling::*[1][self::string])" -
-}
-
 apple_managed() {
-    [ "$(apple_label "$1" "$2" "$managed_key")" = true ]
-}
-
-normalized_image_ref() {
-    image_ref=$1
-    image_ref=${image_ref#index.docker.io/}
-    image_ref=${image_ref#docker.io/}
-    image_ref=${image_ref#library/}
-    case "${image_ref##*/}" in
-        *:*) ;;
-        *) image_ref=$image_ref:latest ;;
-    esac
-    printf '%s\n' "$image_ref"
+    label_xml="$(apple_xml "$1" "$2" 2>/dev/null)" || return 1
+    owned="$(printf '%s\n' "$label_xml" | /usr/bin/xmllint --xpath "string(/plist/dict/key[.=\"$managed_key\"]/following-sibling::*[1][self::string])" -)" || return 1
+    [ "$owned" = true ]
 }
 
 docker_containers() {
@@ -104,12 +85,42 @@ case "$runtime" in
     *) exit 2 ;;
 esac
 
+build_image() {
+    case "$runtime" in
+        docker) set -- docker build ;;
+        container) set -- container build --arch arm64 ;;
+    esac
+    run_runtime "$@" --build-arg GOPROXY="$build_goproxy" --label "$managed_label" -t "$configured_image" .
+}
+
+stop_apple_builder() {
+    if printf '%s\n' "$1" | grep -Fxq buildkit; then
+        run_runtime container builder stop
+    fi
+}
+
+stop_docker_container() {
+    run_runtime docker update --restart=no "$1" >/dev/null
+    if [ "$2" = true ]; then
+        run_runtime docker stop "$1"
+    fi
+}
+
 case "$action:$runtime" in
-    start:docker)
+    build:*) build_image; exit ;;
+    start:docker|restart:docker)
         all="$(docker_containers)"
-        id="$(printf '%s\n' "$all" | awk -v name="$name" '$2 == name { print $1 }')"
+        id="$(printf '%s\n' "$all" | awk -v name="$name" '(":" $2) == (":" name) { print $1 }')"
         if [ -n "$id" ]; then
+            running="$(run_runtime docker container inspect --format '{{.State.Running}}' "$id")"
+            if [ "$action" = start ] && [ "$running" = true ]; then
+                echo "Container $name is already running."
+                exit 0
+            fi
             check_docker_container "$id"
+            if [ "$action" = restart ]; then
+                stop_docker_container "$id" "$running"
+            fi
             run_runtime docker start "$id"
             run_runtime docker update --restart=always "$id" >/dev/null
             exit
@@ -118,10 +129,8 @@ case "$action:$runtime" in
             echo "Container $name exists outside this project's management. Choose another CONTAINER_NAME or rename the existing container manually." >&2
             exit 1
         fi
-        log_runtime_command docker run --pull=never -d "$@"
-        exec docker run --pull=never -d "$@"
         ;;
-    start:container)
+    start:container|restart:container)
         all="$(apple_containers)"
         if printf '%s\n' "$all" | grep -Fxq -- "$name"; then
             details="$(run_runtime container inspect "$name")"
@@ -129,21 +138,68 @@ case "$action:$runtime" in
                 echo "Container $name is outside this project's management." >&2
                 exit 1
             fi
+            running="$(run_runtime container list --quiet)"
+            if [ "$action" = start ] && printf '%s\n' "$running" | grep -Fxq -- "$name"; then
+                echo "Container $name is already running."
+                exit 0
+            fi
             check_apple_container "$details"
-        else
-            run_runtime container create "$@"
+            stop_apple_builder "$running"
+            if [ "$action" = restart ]; then
+                sh ./scripts/apple-launch-agent.sh proxy-remove "$name"
+                if printf '%s\n' "$running" | grep -Fxq -- "$name"; then
+                    run_runtime container stop "$name"
+                fi
+            fi
+            exec sh ./scripts/apple-launch-agent.sh proxy-enable "$name" "$managed_label"
         fi
-        exec sh ./scripts/apple-launch-agent.sh proxy-enable "$name" "$managed_label"
         ;;
     stop:*|destroy:*|clean:*|uninstall:*) ;;
     *) exit 2 ;;
 esac
+
+if [ "$action" = start ] || [ "$action" = restart ]; then
+    if ! [ -t 0 ] || ! [ -t 1 ]; then
+        echo 'Run make start from an interactive terminal to create the container and sign in.' >&2
+        exit 1
+    fi
+    build_status=0
+    if ! run_runtime "$runtime" image inspect "$configured_image" >/dev/null 2>&1; then
+        build_image || build_status=$?
+    fi
+    if [ "$runtime" = container ]; then
+        running="$(run_runtime container list --quiet)"
+        stop_apple_builder "$running"
+    fi
+    [ "$build_status" = 0 ] || exit "$build_status"
+
+    case "$runtime" in
+        docker) run_runtime docker run --pull=never -d "$@" ;;
+        container)
+            run_runtime container create "$@"
+            if ! sh ./scripts/apple-launch-agent.sh proxy-enable "$name" "$managed_label"; then
+                echo 'Container created but first sign-in did not start. Fix the error, then run make destroy and make start.' >&2
+                exit 1
+            fi
+            ;;
+    esac
+    if ! run_runtime "$runtime" exec -it "$name" /opt/Corplink/corplink-headless -wait-for-vpn; then
+        echo 'To retry sign-in, run make destroy, then make start. This clears the saved login.' >&2
+        exit 1
+    fi
+    exit 0
+fi
 
 cleanup_apple_containers() {
     case "$action" in
         stop|destroy) sh ./scripts/apple-launch-agent.sh proxy-remove "$name" ;;
     esac
     if ! command -v container >/dev/null 2>&1; then
+        case "$action" in
+            stop|destroy)
+                echo "Cannot $action $name. Add the Apple container CLI to PATH and retry make $action." >&2
+                exit 1 ;;
+        esac
         echo 'Apple container CLI is unavailable. Skipping resource cleanup and engine uninstall.'
         exit 0
     fi
@@ -183,29 +239,18 @@ cleanup_docker_containers() {
             clean|uninstall) ;;
             *) [ "$actual_name" = "$name" ] || continue ;;
         esac
-        if [ "$action" = stop ]; then
-            run_runtime docker update --restart=no "$id" >/dev/null
-        fi
         is_running="$(run_runtime docker container inspect --format '{{.State.Running}}' "$id")"
-        if [ "$is_running" = true ]; then
-            run_runtime docker stop "$id"
-        fi
-        if [ "$action" != stop ]; then
+        if [ "$action" = stop ]; then
+            stop_docker_container "$id" "$is_running"
+        else
+            if [ "$is_running" = true ]; then
+                run_runtime docker stop "$id"
+            fi
             run_runtime docker rm "$id"
         fi
     done <<EOF
 $all
 EOF
-}
-
-cleanup_image_ref() {
-    if [ "$1" = "$2" ]; then return 0; fi
-    build_tag=$3
-    if [ "$action" = clean ] && [ -z "$build_tag" ]; then
-        # The default tag used before local builds recorded their image-ref.
-        build_tag=corplink-headless:local
-    fi
-    [ -n "$build_tag" ] && [ "$(normalized_image_ref "$1")" = "$(normalized_image_ref "$build_tag")" ]
 }
 
 cleanup_docker_images() {
@@ -214,11 +259,9 @@ cleanup_docker_images() {
         --format '{{if eq .Tag "<none>"}}{{.ID}}{{else}}{{.Repository}}:{{.Tag}}{{end}}')" || return 1
     while IFS= read -r image; do
         [ -n "$image" ] || continue
-        details="$(run_runtime docker image inspect --format "{{.Id}}|{{index .Config.Labels \"$managed_key\"}}|{{index .Config.Labels \"$image_ref_key\"}}" "$image")" || return 1
+        details="$(run_runtime docker image inspect --format "{{.Id}}|{{index .Config.Labels \"$managed_key\"}}" "$image")" || return 1
         image_id=${details%%|*}
-        labels=${details#*|}
-        [ "${labels%%|*}" = true ] || continue
-        cleanup_image_ref "$image" "$image_id" "${labels#*|}" || continue
+        [ "${details#*|}" = true ] || continue
         dependent="$(run_runtime docker container ls --all --quiet --filter "ancestor=$image_id")" || return 1
         if [ -n "$dependent" ]; then
             echo "Image $image is in use by another container." >&2
@@ -244,30 +287,20 @@ cleanup_apple_images() {
 $remaining
 EOF
     )" || return 1
-    index=0
-    while image="$(apple_value "$images" "$index.configuration.name" 2>/dev/null)"; do
-        image_index=$index
-        index=$((index + 1))
-        variant=0
-        digests="$(apple_value "$images" "$image_index.configuration.descriptor.digest")" || return 1
-        # Deleting a reference removes all its variants. Keep a reference if
-        # any variant is unmanaged, an alias, or outside the cleanup scope.
-        while variant_digest="$(apple_value "$images" "$image_index.variants.$variant.digest" 2>/dev/null)"; do
-            labels="$image_index.variants.$variant.config.config.Labels"
-            apple_managed "$images" "$labels" || continue 2
-            build_ref="$(apple_label "$images" "$labels" "$image_ref_key")" || return 1
-            cleanup_image_ref "$image" '' "$build_ref" || continue 2
-            digests="$(printf '%s\n%s' "$digests" "$variant_digest")"
-            variant=$((variant + 1))
-        done
-        [ "$variant" -gt 0 ] || continue
-        if printf '%s\n' "$referenced_digests" | grep -Fxq -e "$digests"; then
+    # Parse the inventory once and finish validation before deleting any image.
+    candidates="$(printf '%s\n' "$images" | jq -sr --arg key "$managed_key" \
+        --arg referenced "$referenced_digests" -f "$(dirname "$0")/apple-images.jq")" || return 1
+    while read -r disposition image; do
+        [ -n "$image" ] || continue
+        if [ "$disposition" = delete ]; then
+            run_runtime container image delete "$image" || removal_failed=1
+        else
             echo "Image $image is in use by another container." >&2
             [ "$action" = clean ] || removal_failed=1
-        else
-            run_runtime container image delete "$image" || removal_failed=1
         fi
-    done
+    done <<EOF
+$candidates
+EOF
     return "$removal_failed"
 }
 
@@ -280,7 +313,9 @@ case "$runtime" in
     container) cleanup_apple_containers ;;
 esac
 
-[ "$action" != stop ] || exit 0
+case "$action" in
+    stop|destroy) exit 0 ;;
+esac
 
 cleanup_status=0
 case "$runtime" in

@@ -17,10 +17,10 @@ func Disconnect() Step {
 func (s *disconnectState) disconnectVPN(ctx context.Context, cli State) error {
 	resp, err := cli.DisconnectVpn(ctx, &proto.EmptyRequest{})
 	if err != nil {
-		return fmt.Errorf("failed to disconnectVPN: %w", err)
+		return fmt.Errorf("failed to disconnectVPN: %w", rpcFailure{err})
 	}
 	if resp.Code != 0 {
-		return fmt.Errorf("failed to disconnectVPN: %s", resp.Message)
+		return fmt.Errorf("DisconnectVpn rejected (%d)", resp.Code)
 	}
 	return nil
 }

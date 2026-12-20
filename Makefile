@@ -1,6 +1,5 @@
 .DEFAULT_GOAL := build
-resource_label_prefix := io.github.overvenus.corplink-headless
-managed_label := $(resource_label_prefix).managed=true
+managed_label := io.github.overvenus.corplink-headless.managed=true
 runtime_command := . ./scripts/runtime-command.sh
 
 .PHONY: clean test
@@ -44,7 +43,6 @@ ifeq ($(runtime),docker)
 container_name := $(CONTAINER_NAME)
 run_args := --hostname "$$DEVICE_HOSTNAME" --restart=always --device /dev/net/tun --cap-add NET_ADMIN --shm-size 512m
 ensure_runtime = run_runtime docker info >/dev/null 2>&1 || { echo 'A Docker CLI and a running Docker engine are required.' >&2; exit 1; }
-build_cmd := docker build
 else ifeq ($(runtime),container)
 # Apple container derives the guest hostname from the first label of its ID.
 ifneq ($(filter start stop restart status shell destroy,$(MAKECMDGOALS)),)
@@ -57,23 +55,19 @@ container_name := $(DEVICE_HOSTNAME).$(CONTAINER_NAME)
 run_args := --cap-add NET_ADMIN --cap-add NET_RAW
 ensure_runtime = command -v container >/dev/null 2>&1 || { echo 'Apple container is required. See Apple container on macOS in README.md for Homebrew setup.' >&2; exit 1; }; \
 	run_runtime container system status >/dev/null 2>&1 || { echo 'Apple container services are unavailable. Run brew services restart container and try again.' >&2; exit 1; }
-build_cmd := container build --arch arm64
 else
 $(error RUNTIME must be auto, docker, or container)
 endif
 
 .PHONY: install upgrade build start stop restart status shell destroy uninstall
 
-build_image = run_runtime $(build_cmd) --build-arg GOPROXY="$$build_goproxy" --label "$(managed_label)" \
-	--label "$(resource_label_prefix).image-ref=$$IMAGE" -t "$$IMAGE" .
 local_resources := sh ./scripts/local-resources.sh
-resource_args = "$(runtime)" "$$container_name" "$(managed_label)" "$$IMAGE"
-ensure_terminal = [ -t 0 ] && [ -t 1 ] || { echo 'Run make $@ from an interactive terminal.' >&2; exit 1; }
+resource_args = "$(runtime)" "$$container_name" "$(managed_label)"
 ensure_company_code = [ "$(origin COMPANY_CODE)" = environment ] && [ -n "$$company_code" ] || { echo 'Set COMPANY_CODE in config.env so it can be used on subsequent starts.' >&2; exit 1; }
 
 build:
 	@$(runtime_command); $(ensure_runtime)
-	@$(runtime_command); $(build_image)
+	@$(local_resources) build $(resource_args) "$$IMAGE"
 
 install:
 	@sh ./scripts/install-runtime.sh "$(runtime)"
@@ -81,33 +75,14 @@ install:
 upgrade:
 	@sh ./scripts/upgrade-runtime.sh "$(runtime)"
 
-# Start the container and follow its login until the VPN is connected.
-start:
-	@$(ensure_terminal)
+# Only creation needs a terminal to complete Feilian login.
+start restart:
 	@$(ensure_company_code)
 	@$(runtime_command); $(ensure_runtime)
-	@$(runtime_command); build_status=0; \
-	if ! run_runtime $(runtime) image inspect "$$IMAGE" >/dev/null 2>&1; then \
-		$(build_image) || build_status=$$?; \
-	fi; \
-	if [ "$(runtime)" = container ]; then \
-		running="$$(run_runtime container list --quiet)" || exit 1; \
-		if printf '%s\n' "$$running" | grep -Fxq buildkit; then \
-			run_runtime container builder stop || exit 1; \
-		fi; \
-	fi; \
-	exit "$$build_status"
-	@$(local_resources) start $(resource_args) $(container_args)
-	@$(runtime_command); run_runtime $(runtime) exec -it "$$container_name" /opt/Corplink/corplink-headless -wait-for-vpn
+	@$(local_resources) $@ $(resource_args) "$$IMAGE" $(container_args)
 
 stop:
 	@$(local_resources) stop $(resource_args)
-
-restart:
-	@$(ensure_terminal)
-	@$(ensure_company_code)
-	@$(MAKE) stop
-	@$(MAKE) start
 
 status:
 	@$(runtime_command); run_runtime $(runtime) exec "$$container_name" supervisorctl status

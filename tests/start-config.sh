@@ -50,13 +50,18 @@ def run_interactive(root, env, args, answers, *, succeeds=True):
 with TemporaryDirectory() as directory:
     root = Path(directory)
     (root / "scripts").mkdir()
-    for path in ("Makefile", "config.env.example", "scripts/check-config.sh", "scripts/runtime-command.sh"):
+    for path in ("Makefile", "config.env.example", "scripts/check-config.sh", "scripts/runtime-command.sh",
+                 "scripts/local-resources.sh"):
         shutil.copyfile(repo / path, root / path)
 
     docker = root / "docker"
     docker.write_text(
         '#!/bin/sh\ncase "$1" in\n'
-        'info|image|exec) exit 0;;\n'
+        'info) exit 0;;\n'
+        'image) [ "${MISSING_IMAGE:-0}" = 0 ];;\n'
+        'exec) exit "${EXEC_STATUS:-0}";;\n'
+        'container) [ "$2" = ls ];;\n'
+        'run) printf "%s\\n" "$@" > docker-run\nprintf "%s\\n" "$company_code" > started-company;;\n'
         'build) printf "%s\\n" "$@" > docker-build;;\n'
         '*) exit 1;;\nesac\n'
     )
@@ -66,9 +71,6 @@ with TemporaryDirectory() as directory:
     uname.chmod(0o755)
     (root / "scripts/install-runtime.sh").write_text(
         '#!/bin/sh\nprintf "%s\\n" "$1" "$company_code" "$proxy_port" "$build_goproxy" > installed\n'
-    )
-    (root / "scripts/local-resources.sh").write_text(
-        '#!/bin/sh\n[ "$1" = start ] || exit 1\nprintf "%s\\n" "$company_code" > started-company\n'
     )
     (root / "scripts/clean.sh").write_text("#!/bin/sh\ntouch cleaned\n")
 
@@ -90,6 +92,21 @@ with TemporaryDirectory() as directory:
     )
     assert "GOPROXY=direct" in (root / "docker-build").read_text().splitlines()
     assert not config.exists()
+    (root / "docker-build").unlink()
+
+    # The non-interactive build without config.env must check overrides too.
+    for proxy in ("invalid", "https://proxy.example.org,,direct",
+                  "https://user:secret@proxy.example.org,direct",
+                  "direct|https://user@proxy.example.org",
+                  "https://first.example.org,http://:secret@second.example.org"):
+        for overrides, args in ((dict(env, GOPROXY=proxy), []), (env, [f"GOPROXY={proxy}"])):
+            result = subprocess.run(
+                ["make", "build", "RUNTIME=docker", *args], cwd=root, env=overrides,
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=15,
+            )
+            assert result.returncode != 0 and b"Invalid GOPROXY" in result.stderr, result.stderr
+            assert b"secret" not in result.stdout + result.stderr
+            assert not (root / "docker-build").exists()
 
     output = run_interactive(root, env, ["install"], b"example\nfixture-company\n65536\n\nbogus\ndocker\n2\n")
     assert "auto (Apple container)" in output
@@ -104,7 +121,15 @@ with TemporaryDirectory() as directory:
     } <= set(saved.splitlines())
     subprocess.run(["make", "config"], cwd=root, env=env, check=True, timeout=15)
     assert config.read_text() == saved
-    run_interactive(root, env, ["start"], b"\n")
+    # Check for a terminal before building or creating a new container.
+    result = subprocess.run(
+        ["make", "start"], cwd=root, env=dict(env, MISSING_IMAGE="1"), stdin=subprocess.DEVNULL,
+        capture_output=True, timeout=15,
+    )
+    assert result.returncode != 0 and b"interactive terminal" in result.stderr, result.stderr
+    assert not (root / "docker-build").exists() and not (root / "docker-run").exists()
+    output = run_interactive(root, dict(env, MISSING_IMAGE="1"), ["start"], b"\n")
+    assert (root / "docker-build").exists() and output.count("-wait-for-vpn") == 1
     assert (root / "started-company").read_text() == "fixture-company\n"
 
     config.write_text(
@@ -146,6 +171,23 @@ with TemporaryDirectory() as directory:
     assert (root / "started-company").read_text() == "override-company\n"
 
     saved = config.read_text()
+    # Reject bad overrides before restart has a chance to stop the proxy.
+    (root / "scripts/local-resources.sh").write_text('#!/bin/sh\ntouch runtime-called\n')
+    for setting in ("PROXY_PORT=0", "PROXY_PORT=65536", "PROXY_PORT=1a", "GOPROXY=broken",
+                    "GOPROXY=https://first.example.org|https://user:secret@second.example.org"):
+        key, value = setting.split("=", 1)
+        for overrides, args in ((dict(env, **{key: value}), []), (env, [setting])):
+            output = run_interactive(root, overrides, ["restart", "RUNTIME=docker", *args], b"", succeeds=False)
+            assert f"Invalid {key}" in output and "secret" not in output
+            assert not (root / "runtime-called").exists()
+    assert config.read_text() == saved
+
+    config.write_text(saved.replace("https://proxy.golang.org,direct", "https://user:secret@proxy.example.org"))
+    output = run_interactive(root, env, ["config"], b"2\n")
+    assert "Invalid GOPROXY" in output and "secret" not in output + config.read_text()
+    assert "GOPROXY=https://goproxy.cn,direct" in config.read_text()
+    config.write_text(saved)
+    shutil.copyfile(repo / "scripts/local-resources.sh", root / "scripts/local-resources.sh")
     for key in ("COMPANY_CODE", "RUNTIME", "PROXY_PORT", "GOPROXY", "IMAGE",
                 "DEVICE_HOSTNAME", "CONTAINER_NAME", "PROXY_BIND"):
         config.write_text(saved + f"\n{key}=   # intentionally empty\n")
@@ -161,4 +203,54 @@ with TemporaryDirectory() as directory:
     config.write_text(saved + "\nPROXY_BIND=[::1]\nCONTAINER_NAME=custom-name\n")
     output = run_interactive(root, env, ["start", "RUNTIME=docker"], b"")
     assert "docker exec -it custom-name" in output
+
+    # Exercise the actual command logger and the arguments that reach Docker.
+    config.write_text(
+        "COMPANY_CODE=corp;fixture\nRUNTIME=docker\nPROXY_BIND=[::1]\nPROXY_PORT=9080\n"
+        "GOPROXY=https://proxy.example.org/@team|file:///cache,direct\nIMAGE=custom:v2\n"
+    )
+    label = "io.github.overvenus.corplink-headless.managed=true"
+    output = run_interactive(root, env, ["build"], b"")
+    args = (root / "docker-build").read_text().splitlines()
+    assert args.count("--label") == 1 and args[args.index("--label") + 1] == label
+    assert "GOPROXY=https://proxy.example.org/@team|file:///cache,direct" in args
+    assert "GOPROXY=<redacted>" in output and "proxy.example.org" not in output
+
+    # An older image may reject -wait-for-vpn. Propagate that failure without
+    # implicitly rebuilding the image or deleting the container.
+    (root / "docker-build").unlink()
+    output = run_interactive(root, dict(env, EXEC_STATUS="2"), ["start"], b"", succeeds=False)
+    args = (root / "docker-run").read_text().splitlines()
+    assert args[args.index("-p") + 1] == "[::1]:9080:8888"
+    assert args[args.index("--label") + 1] == label
+    assert args[-3:] == ["-e", "COMPANY_CODE=corp;fixture", "custom:v2"]
+    assert "COMPANY_CODE=<redacted>" in output and "corp;fixture" not in output
+    assert "-wait-for-vpn" in output and "docker rm" not in output
+    assert "make destroy, then make start" in output
+    assert not (root / "docker-build").exists()
+
+    # Simulate Apple creation without launchd or a real container engine.
+    apple = root / "container"
+    apple.write_text(
+        '#!/bin/sh\ncase "$*" in\n'
+        '"system status"|"list --all --quiet") ;;\n'
+        '"image inspect custom:v2") exit 1;;\n'
+        '"list --quiet") echo buildkit;;\n'
+        '"build --arch arm64 "*|"builder stop"|"create "*|"exec -it ubuntu.corplink-headless "*) '
+        'echo "$1" >> apple-actions;;\n'
+        '*) exit 90;;\nesac\n'
+    )
+    apple.chmod(0o755)
+    (root / "scripts/apple-launch-agent.sh").write_text(
+        '#!/bin/sh\necho "$1" >> apple-actions\n'
+    )
+    output = run_interactive(root, env, ["start", "RUNTIME=container"], b"")
+    assert (root / "apple-actions").read_text().splitlines() == [
+        "build", "builder", "create", "proxy-enable", "exec",
+    ]
+    assert output.count("-wait-for-vpn") == 1 and "corp;fixture" not in output
+
+    (root / "scripts/apple-launch-agent.sh").write_text("#!/bin/sh\nexit 1\n")
+    output = run_interactive(root, env, ["start", "RUNTIME=container"], b"", succeeds=False)
+    assert "make destroy and make start" in output and "-wait-for-vpn" not in output
 PY

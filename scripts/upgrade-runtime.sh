@@ -40,7 +40,8 @@ if [ "$loaded" = true ]; then
         resume_method=start
     fi
 fi
-if engine_status="$(run_runtime "$brew_container" system status --format json 2>/dev/null)"; then
+engine_status="$(apple_container_engine_snapshot "$brew_container")"
+if [ -n "$engine_status" ]; then
     install_root="$(printf '%s\n' "$engine_status" | /usr/bin/plutil -extract paths.installRoot raw -expect string -o - - 2>/dev/null)" ||
         install_root="$(printf '%s\n' "$engine_status" | /usr/bin/plutil -extract installRoot raw -expect string -o - -)"
     if ! [ "$install_root/bin/container" -ef "$brew_container" ]; then
@@ -59,6 +60,9 @@ if engine_status="$(run_runtime "$brew_container" system status --format json 2>
             log_root="$(printf '%s\n' "$engine_status" | /usr/bin/plutil -extract logRoot raw -expect string -o - - 2>/dev/null)" ||
             log_root=''
     fi
+elif [ "$loaded" = true ]; then
+    echo 'Homebrew has loaded Apple container but its API server is unregistered. Check brew services info container.' >&2
+    exit 1
 fi
 
 resume_engine() {
@@ -98,11 +102,10 @@ upgrade_brew_formula() (
     if [ "$loaded" = true ]; then
         run_runtime brew services stop container
     fi
-    run_runtime "$brew_container" system stop
-    if run_runtime "$brew_container" system status >/dev/null 2>&1; then
-        echo 'Apple container is still running. Stop the engine before upgrading.' >&2
-        exit 1
+    if [ -n "$resume_method" ]; then
+        run_runtime "$brew_container" system stop
     fi
+    apple_container_require_stopped "$brew_container"
 
     if printf '%s\n' "$pinned_formulae" | grep -Fxq container; then
         restore_pin=true
@@ -117,18 +120,18 @@ upgrade_default_kernel() (
         stop_temporary_engine() {
             kernel_status=$?
             trap - EXIT
-            if ! run_runtime "$brew_container" system stop ||
-                run_runtime "$brew_container" system status >/dev/null 2>&1; then
+            if ! run_runtime "$brew_container" system stop || ! apple_container_require_stopped "$brew_container"; then
                 echo 'Could not stop the Apple container engine after updating the kernel.' >&2
                 kernel_status=1
             fi
             exit "$kernel_status"
         }
+        apple_container_require_stopped "$brew_container"
+        run_runtime "$brew_container" system start --disable-kernel-install
         trap stop_temporary_engine EXIT
         trap 'exit 129' HUP
         trap 'exit 130' INT
         trap 'exit 143' TERM
-        run_runtime "$brew_container" system start --disable-kernel-install
     fi
 
     apple_container_wait_for_engine "$brew_container" >/dev/null

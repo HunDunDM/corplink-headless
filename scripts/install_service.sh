@@ -78,7 +78,10 @@ EOF
 [program:corplink-headless]
 command=/opt/Corplink/corplink-headless -serve-start
 autostart=true
-autorestart=true
+; A failed sign-in needs a fresh container. Only restart on a crash.
+startsecs=0
+autorestart=unexpected
+exitcodes=0,1
 stderr_logfile=/var/log/corplink-headless/stderr.log
 stdout_logfile=/var/log/corplink-headless/stdout.log
 priority=2
@@ -100,7 +103,6 @@ EOF
     # Automatic fix dns
     cat <<EOF >/usr/local/bin/fixdns.sh
 #!/bin/bash
-set -x
 while true; do
   sleep 5
     if [[ -f /opt/Corplink/vpn.conf ]]; then
@@ -131,7 +133,6 @@ EOF
     # See https://serverfault.com/a/670081
     cat <<EOF >/usr/local/bin/fixsshmtu.sh
 #!/bin/bash
-set -x
 while true; do
   sleep 10
   mtu=\$(cat /sys/class/net/utun/mtu  2>/dev/null)
@@ -154,7 +155,6 @@ EOF
     # See https://api.github.com/meta
     cat <<EOF >/usr/local/bin/fixroute.sh
 #!/bin/bash
-set -x
 routes=(
     185.199.108.0/22
     192.30.252.0/22
