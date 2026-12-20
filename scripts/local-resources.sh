@@ -85,12 +85,72 @@ case "$runtime" in
     *) exit 2 ;;
 esac
 
+docker_build_suggestion() {
+    build_log=$1
+    buildx_available=$2
+    engine_info=$3
+    context_name=$4
+    if ! grep -Eiq 'buildx|buildkit|legacy builder' "$build_log"; then
+        return 0
+    fi
+
+    engine_text=$(printf '%s %s' "$engine_info" "$context_name" | tr '[:upper:]' '[:lower:]')
+    echo "Docker build failed on context $context_name (${engine_info:-unknown engine})." >&2
+    if [ "$buildx_available" = true ]; then
+        echo 'The local Docker CLI has Buildx, so this may be a Docker server BuildKit compatibility issue.' >&2
+        echo 'Check the selected Docker context and the server version, then retry make build.' >&2
+        return 0
+    fi
+
+    echo 'The local Docker CLI has no usable Buildx plugin.' >&2
+    case "$engine_text" in
+        *kiri*)
+            echo 'For Kiri, link its bundled plugin with:' >&2
+            echo '  mkdir -p ~/.docker/cli-plugins && ln -sfn /Applications/Kiri.app/Contents/Resources/bin/cli-plugins/docker-buildx ~/.docker/cli-plugins/docker-buildx' >&2
+            echo 'Then retry make build.' >&2 ;;
+        *docker\ desktop*)
+            echo 'For Docker Desktop, update or repair Docker Desktop and ensure Docker CLI integration is enabled.' >&2 ;;
+        *orbstack*)
+            echo 'OrbStack normally installs Buildx with its Docker CLI. Update or restart OrbStack and retry make build.' >&2 ;;
+        *colima*)
+            echo 'For Colima, install and link the Homebrew plugin with:' >&2
+            echo '  brew install docker-buildx && mkdir -p ~/.docker/cli-plugins && ln -sfn "$(brew --prefix)/lib/docker/cli-plugins/docker-buildx" ~/.docker/cli-plugins/docker-buildx' >&2
+            echo 'Then retry make build.' >&2 ;;
+        *rancher*|*rancher\ desktop*)
+            echo 'For Rancher Desktop, enable Docker CLI integration in its settings, then retry make build.' >&2 ;;
+        *)
+            echo 'Install docker-buildx in the Docker CLI plugin directory, then retry make build.' >&2
+            echo 'Buildx is a local CLI plugin. It normally does not need to be installed on a remote Docker server.' >&2 ;;
+    esac
+}
+
+docker_build() {
+    build_log=$(mktemp "${TMPDIR:-/tmp}/corplink-docker-build.XXXXXX")
+    if run_runtime docker build "$@" 2>"$build_log"; then
+        cat "$build_log" >&2
+        rm -f "$build_log"
+        return 0
+    else
+        build_status=$?
+    fi
+    cat "$build_log" >&2
+    if run_runtime docker buildx version >/dev/null 2>&1; then
+        buildx_available=true
+    else
+        buildx_available=false
+    fi
+    engine_info=$(run_runtime docker info --format '{{.OperatingSystem}}|{{.ServerVersion}}' 2>/dev/null || true)
+    context_name=$(run_runtime docker context show 2>/dev/null || printf '%s' unknown)
+    docker_build_suggestion "$build_log" "$buildx_available" "$engine_info" "$context_name"
+    rm -f "$build_log"
+    return "$build_status"
+}
+
 build_image() {
     case "$runtime" in
-        docker) set -- docker build ;;
-        container) set -- container build --arch arm64 ;;
+        docker) docker_build --build-arg GOPROXY="$build_goproxy" --label "$managed_label" -t "$configured_image" . ;;
+        container) run_runtime container build --arch arm64 --build-arg GOPROXY="$build_goproxy" --label "$managed_label" -t "$configured_image" . ;;
     esac
-    run_runtime "$@" --build-arg GOPROXY="$build_goproxy" --label "$managed_label" -t "$configured_image" .
 }
 
 stop_apple_builder() {
