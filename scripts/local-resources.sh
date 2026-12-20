@@ -5,12 +5,17 @@ set -eu
 
 action=$1
 runtime=$2
-name=$3
-managed_label=$4
+case "$action" in
+    clean|uninstall) managed_label=$3 ;;
+    *)
+        name=$3
+        managed_label=$4
+        configured_image=$5
+        shift 5
+        ;;
+esac
 managed_key=${managed_label%%=*}
 image_ref_key=${managed_key%.managed}.image-ref
-configured_image=$5
-shift 5
 
 apple_value() {
     printf '%s\n' "$1" | /usr/bin/plutil -extract "$2" raw -o - -
@@ -130,41 +135,35 @@ case "$action:$runtime" in
         fi
         exec sh ./scripts/apple-launch-agent.sh proxy-enable "$name" "$managed_label"
         ;;
-    stop:*|destroy:*|uninstall:*) ;;
+    stop:*|destroy:*|clean:*|uninstall:*) ;;
     *) exit 2 ;;
 esac
 
-cleanup_apple_login_tasks() {
-    status=0
-    sh ./scripts/apple-launch-agent.sh proxy-remove "$name" || status=1
-    # The saved names can differ from the current container name.
-    for plist in "$HOME/Library/LaunchAgents/io.github.overvenus.corplink-headless.proxy."*.plist; do
-        [ -f "$plist" ] || continue
-        old_name=${plist##*/io.github.overvenus.corplink-headless.proxy.}
-        sh ./scripts/apple-launch-agent.sh proxy-remove "${old_name%.plist}" || status=1
-    done
-    return "$status"
-}
-
 cleanup_apple_containers() {
-    if [ "$action" != uninstall ]; then
-        sh ./scripts/apple-launch-agent.sh proxy-remove "$name"
-    fi
+    case "$action" in
+        stop|destroy) sh ./scripts/apple-launch-agent.sh proxy-remove "$name" ;;
+    esac
     if ! command -v container >/dev/null 2>&1; then
         echo 'Apple container CLI is unavailable. Skipping resource cleanup and engine uninstall.'
-        exit "$login_cleanup_status"
+        exit 0
     fi
     if ! run_runtime container system status >/dev/null 2>&1; then
         echo 'Apple container services are unavailable. Start your Apple container engine and retry resource cleanup.' >&2
         exit 1
     fi
     all="$(apple_containers)"
-    running="$(run_runtime container list --quiet)"
     while IFS= read -r id; do
         [ -n "$id" ] || continue
-        [ "$action" = uninstall ] || [ "$id" = "$name" ] || continue
+        case "$action" in
+            clean|uninstall) ;;
+            *) [ "$id" = "$name" ] || continue ;;
+        esac
         details="$(run_runtime container inspect "$id")"
         apple_managed "$details" 0.configuration.labels || continue
+        case "$action" in
+            clean|uninstall) sh ./scripts/apple-launch-agent.sh proxy-remove "$id" ;;
+        esac
+        running="$(run_runtime container list --quiet)"
         if printf '%s\n' "$running" | grep -Fxq -- "$id"; then
             run_runtime container stop "$id"
         fi
@@ -180,7 +179,10 @@ cleanup_docker_containers() {
     all="$(docker_containers)"
     while read -r id actual_name; do
         [ -n "$id" ] || continue
-        [ "$action" = uninstall ] || [ "$actual_name" = "$name" ] || continue
+        case "$action" in
+            clean|uninstall) ;;
+            *) [ "$actual_name" = "$name" ] || continue ;;
+        esac
         if [ "$action" = stop ]; then
             run_runtime docker update --restart=no "$id" >/dev/null
         fi
@@ -196,6 +198,16 @@ $all
 EOF
 }
 
+cleanup_image_ref() {
+    if [ "$1" = "$2" ]; then return 0; fi
+    build_tag=$3
+    if [ "$action" = clean ] && [ -z "$build_tag" ]; then
+        # The default tag used before local builds recorded their image-ref.
+        build_tag=corplink-headless:local
+    fi
+    [ -n "$build_tag" ] && [ "$(normalized_image_ref "$1")" = "$(normalized_image_ref "$build_tag")" ]
+}
+
 cleanup_docker_images() {
     removal_failed=0
     images="$(run_runtime docker image ls --all --no-trunc --filter "label=$managed_label" \
@@ -206,15 +218,11 @@ cleanup_docker_images() {
         image_id=${details%%|*}
         labels=${details#*|}
         [ "${labels%%|*}" = true ] || continue
-        build_ref=${labels#*|}
-        # Images built before the reference label can still be removed by their configured tag.
-        if [ "$image" != "$image_id" ] && [ "$(normalized_image_ref "$image")" != "$(normalized_image_ref "${build_ref:-$configured_image}")" ]; then
-            continue
-        fi
+        cleanup_image_ref "$image" "$image_id" "${labels#*|}" || continue
         dependent="$(run_runtime docker container ls --all --quiet --filter "ancestor=$image_id")" || return 1
         if [ -n "$dependent" ]; then
             echo "Image $image is in use by another container." >&2
-            removal_failed=1
+            [ "$action" = clean ] || removal_failed=1
         else
             run_runtime docker image rm --no-prune "$image" || removal_failed=1
         fi
@@ -238,38 +246,33 @@ EOF
     )" || return 1
     index=0
     while image="$(apple_value "$images" "$index.configuration.name" 2>/dev/null)"; do
+        image_index=$index
+        index=$((index + 1))
         variant=0
-        while variant_digest="$(apple_value "$images" "$index.variants.$variant.digest" 2>/dev/null)"; do
-            if apple_managed "$images" "$index.variants.$variant.config.config.Labels"; then
-                build_ref="$(apple_label "$images" "$index.variants.$variant.config.config.Labels" "$image_ref_key")" || return 1
-                if [ "$(normalized_image_ref "$image")" != "$(normalized_image_ref "${build_ref:-$configured_image}")" ]; then
-                    break
-                fi
-                image_digest="$(apple_value "$images" "$index.configuration.descriptor.digest")" || return 1
-                if printf '%s\n' "$referenced_digests" | grep -Fxq -e "$image_digest" -e "$variant_digest"; then
-                    echo "Image $image is in use by another container." >&2
-                    removal_failed=1
-                else
-                    run_runtime container image delete "$image" || removal_failed=1
-                fi
-                break
-            fi
+        digests="$(apple_value "$images" "$image_index.configuration.descriptor.digest")" || return 1
+        # Deleting a reference removes all its variants. Keep a reference if
+        # any variant is unmanaged, an alias, or outside the cleanup scope.
+        while variant_digest="$(apple_value "$images" "$image_index.variants.$variant.digest" 2>/dev/null)"; do
+            labels="$image_index.variants.$variant.config.config.Labels"
+            apple_managed "$images" "$labels" || continue 2
+            build_ref="$(apple_label "$images" "$labels" "$image_ref_key")" || return 1
+            cleanup_image_ref "$image" '' "$build_ref" || continue 2
+            digests="$(printf '%s\n%s' "$digests" "$variant_digest")"
             variant=$((variant + 1))
         done
-        index=$((index + 1))
+        [ "$variant" -gt 0 ] || continue
+        if printf '%s\n' "$referenced_digests" | grep -Fxq -e "$digests"; then
+            echo "Image $image is in use by another container." >&2
+            [ "$action" = clean ] || removal_failed=1
+        else
+            run_runtime container image delete "$image" || removal_failed=1
+        fi
     done
     return "$removal_failed"
 }
 
-login_cleanup_status=0
-if [ "$action:$runtime" = uninstall:container ]; then
-    if ! command -v container >/dev/null 2>&1 && [ -x /usr/local/bin/container ]; then
-        export PATH="/usr/local/bin:$PATH"
-    fi
-    if ! cleanup_apple_login_tasks; then
-        echo 'Could not remove all Apple container login tasks for this project.' >&2
-        login_cleanup_status=1
-    fi
+if [ "$action:$runtime" = uninstall:container ] && ! command -v container >/dev/null 2>&1 && [ -x /usr/local/bin/container ]; then
+    export PATH="/usr/local/bin:$PATH"
 fi
 
 case "$runtime" in
@@ -279,7 +282,7 @@ esac
 
 [ "$action" != stop ] || exit 0
 
-cleanup_status=$login_cleanup_status
+cleanup_status=0
 case "$runtime" in
     docker) cleanup_docker_images || cleanup_status=1 ;;
     container) cleanup_apple_images || cleanup_status=1 ;;

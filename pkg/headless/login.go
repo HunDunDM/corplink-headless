@@ -8,6 +8,7 @@ import (
 
 	"github.com/overvenus/corplink-headless/pkg/proto"
 	"github.com/skip2/go-qrcode"
+	"google.golang.org/grpc"
 )
 
 type loginState struct{}
@@ -60,7 +61,7 @@ func (s *loginState) matchCode(ctx context.Context, cli State) (*MatchResponse, 
 		Method: "POST",
 		Url:    "https://corplink.volcengine.cn/api/match?language=en",
 		Data:   fmt.Sprintf("{\"code\":\"%s\"}", cli.GetCompanyCode()),
-	})
+	}, grpc.WaitForReady(true))
 	if err != nil {
 		return nil, fmt.Errorf("failed to match %s: %w", cli.GetCompanyCode(), err)
 	}
@@ -156,8 +157,12 @@ func (s *loginState) printLoginToken(ctx context.Context, cli State, token strin
 		return fmt.Errorf("failed to printLoginToken: %w", err)
 	}
 
-	fmt.Println("Please use Feilian App to scan the QR code:")
-	fmt.Println(qr.ToSmallString(false))
+	message := "Scan this QR code with the Feilian app:\n" + qr.ToSmallString(false)
+	if session := startupSession(ctx); session != nil {
+		session.publish(startProgress, message, nil)
+	} else {
+		fmt.Println(message)
+	}
 	return nil
 }
 
@@ -210,7 +215,9 @@ func (s *loginState) Execute(ctx context.Context, cli State) error {
 			return false, err
 		}
 		log.Printf("match response: %s", match.Data.Domain)
-		cli.SetCompanyDomain(match.Data.Domain)
+		if err := cli.SetCompanyDomain(match.Data.Domain); err != nil {
+			return false, err
+		}
 		log.Printf("matched company code: %s company domain: %s", cli.GetCompanyCode(), match.Data.Domain)
 		if err := s.setCompanyInfo(ctx, cli, match); err != nil {
 			return false, err
@@ -229,14 +236,18 @@ func (s *loginState) Execute(ctx context.Context, cli State) error {
 		if err != nil {
 			return fmt.Errorf("failed to get login token: %w", err)
 		}
-		s.printLoginToken(ctx, cli, token)
+		if err := s.printLoginToken(ctx, cli, token); err != nil {
+			return err
+		}
 		var err1 error
 		var success bool
 		for range 60 {
 			success, err1 = s.checkLoginToken(ctx, cli, token)
 			if success {
 				log.Printf("login success, company code: %s", cli.GetCompanyCode())
-				fmt.Printf("login success, company code: %s\n", cli.GetCompanyCode())
+				if startupSession(ctx) == nil {
+					fmt.Printf("login success, company code: %s\n", cli.GetCompanyCode())
+				}
 				return nil
 			}
 			if err := waitForPoll(ctx); err != nil {

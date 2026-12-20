@@ -3,3 +3,4 @@ corplink-headless
 .git
 .codex
 /config.env
+/.config.env.*

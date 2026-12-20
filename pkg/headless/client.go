@@ -2,6 +2,7 @@ package headless
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -139,19 +140,43 @@ func (c *Client) Run(ctx context.Context) error {
 		"corplink-token": c.token.CorplinkToken,
 	})
 	ctx = metadata.NewOutgoingContext(ctx, md)
-
-	if err := Login().Execute(ctx, c); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	session := startupSession(ctx)
+	monitor := &waitExit{}
+	if session != nil {
+		monitor.reconnect = session.reconnect
+		session.mu.Lock()
+		session.checkConnected = func(ctx context.Context) (bool, error) {
+			return GetVpnStatus(metadata.NewOutgoingContext(ctx, md), c)
 		}
-		return fmt.Errorf("login failed: %w", err)
+		session.mu.Unlock()
 	}
-	if err := Connect().Execute(ctx, c); err != nil {
-		if ctx.Err() == nil {
-			return fmt.Errorf("failed to connect VPN: %w", err)
+
+	for {
+		if err := Login().Execute(ctx, c); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fmt.Errorf("login failed: %w", err)
 		}
-	} else if err := WaitExit().Execute(ctx, c); err != nil {
-		return fmt.Errorf("failed to monitor VPN: %w", err)
+		if session != nil {
+			session.publish(startProgress, "Connecting VPN…", nil)
+		}
+		if err := Connect().Execute(ctx, c); err != nil {
+			if ctx.Err() == nil {
+				return fmt.Errorf("failed to connect VPN: %w", err)
+			}
+			break
+		}
+		if session != nil {
+			session.publish(startConnected, "VPN connected.", nil)
+		}
+		if err := monitor.Execute(ctx, c); errors.Is(err, errReconnectVPN) {
+			c.companyDomain = nil
+			continue
+		} else if err != nil {
+			return fmt.Errorf("failed to monitor VPN: %w", err)
+		}
+		break
 	}
 
 	// Preserve RPC metadata and give disconnect its own deadline after shutdown starts.

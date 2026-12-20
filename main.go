@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/overvenus/corplink-headless/pkg/headless"
 	"github.com/overvenus/corplink-headless/pkg/proto"
@@ -20,43 +21,79 @@ var (
 	vpnServerID = flag.Int("vpn-server-id", -1, "VPN server ID")
 	vpnMode     = flag.String("vpn-mode", "split", "VPN server mode, split or full")
 	debug       = flag.Bool("debug", false, "Log gRPC methods, status codes, and durations")
+	serveStart  = flag.Bool("serve-start", false, "Expose the startup session inside the container")
+	waitForVPN  = flag.Bool("wait-for-vpn", false, "Follow the container's startup session until VPN is connected")
 )
 
 func main() {
 	flag.Parse()
-	err := func() error {
-		if *companyCode == "" {
-			// Get from env
-			code := os.Getenv("COMPANY_CODE")
-			if code == "" {
-				return errors.New("company-code must not be empty")
-			}
-			*companyCode = code
-		}
-		var vpnModePb proto.VpnMode
-		switch *vpnMode {
-		case "split":
-			vpnModePb = proto.VpnMode_Split
-		case "full":
-			vpnModePb = proto.VpnMode_Full
-		default:
-			return fmt.Errorf("invalid vpn mode: %s", *vpnMode)
-		}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT)
+	defer stop()
 
-		token, err := headless.NewToken(*rpcConf)
-		if err != nil {
-			return err
+	if *waitForVPN {
+		if err := headless.WaitForVPN(ctx); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
 		}
-		cli, err := headless.NewClient(headless.CorplinkServerAddr, *companyCode, *vpnServerID, vpnModePb, token, *debug)
-		if err != nil {
-			return err
-		}
+		return
+	}
 
-		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT)
-		defer stop()
-		return cli.Run(ctx)
-	}()
+	run := runClient
+	if *serveStart {
+		run = func(ctx context.Context) error { return headless.ServeStart(ctx, runClient) }
+	}
+	err := run(ctx)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		log.Printf("%s", err)
+	}
+}
+
+func runClient(ctx context.Context) error {
+	code := *companyCode
+	if code == "" {
+		code = os.Getenv("COMPANY_CODE")
+		if code == "" {
+			return errors.New("company-code must not be empty")
+		}
+	}
+	var vpnModePb proto.VpnMode
+	switch *vpnMode {
+	case "split":
+		vpnModePb = proto.VpnMode_Split
+	case "full":
+		vpnModePb = proto.VpnMode_Full
+	default:
+		return fmt.Errorf("invalid vpn mode: %s", *vpnMode)
+	}
+
+	token, err := readRPCToken(ctx)
+	if err != nil {
+		return err
+	}
+	cli, err := headless.NewClient(headless.CorplinkServerAddr, code, *vpnServerID, vpnModePb, token, *debug)
+	if err != nil {
+		return err
+	}
+	return cli.Run(ctx)
+}
+
+func readRPCToken(ctx context.Context) (headless.Token, error) {
+	if !*serveStart {
+		return headless.NewToken(*rpcConf)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		token, err := headless.NewToken(*rpcConf)
+		if !errors.Is(err, os.ErrNotExist) {
+			return token, err
+		}
+		select {
+		case <-ctx.Done():
+			return token, err
+		case <-ticker.C:
+		}
 	}
 }

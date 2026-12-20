@@ -30,7 +30,6 @@ install_runtime_dependencies() {
         iproute2
         net-tools
         iputils-ping
-        less
         ca-certificates
         # 3proxy runtime libraries
         libssl3t64
@@ -77,7 +76,7 @@ EOF
     mkdir -p /var/log/corplink-headless/
     cat <<EOF >"${SUPERVISOR_CONF_DIR}/corplink-headless.conf"
 [program:corplink-headless]
-command=/opt/Corplink/corplink-headless
+command=/opt/Corplink/corplink-headless -serve-start
 autostart=true
 autorestart=true
 stderr_logfile=/var/log/corplink-headless/stderr.log

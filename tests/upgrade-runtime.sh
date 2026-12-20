@@ -98,10 +98,6 @@ case "$*" in
     *) exit 90 ;;
 esac
 SH
-cat > "$test_dir/scripts/apple-launch-agent.sh" <<'SH'
-#!/bin/sh
-[ "$*" = runtime-remove ]
-SH
 chmod +x "$test_dir/bin/"*
 
 runtime_command() (

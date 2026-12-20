@@ -55,6 +55,10 @@ message VpnStatusInfo {
   string downSpeed = 4;
 }
 
+message PushConfirmRequest {
+  string scene = 1;
+}
+
 message ConnectVpnRequest {
   int32 server = 1;
 
@@ -649,4 +653,6 @@ service CorpLink {
   rpc checkWiFiGuide ( CheckWiFiGuideRequest ) returns ( CodeResponse );
 
   rpc removeWiFi ( WiFiRemoveRequest ) returns ( CodeResponse );
+
+  rpc sendPushConfirm ( PushConfirmRequest ) returns ( stream CodeResponse );
 }
