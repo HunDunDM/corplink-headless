@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/overvenus/corplink-headless/pkg/headless"
 	"github.com/overvenus/corplink-headless/pkg/proto"
@@ -17,7 +19,7 @@ var (
 	companyCode = flag.String("company-code", "", "Company code for using Corplink")
 	vpnServerID = flag.Int("vpn-server-id", -1, "VPN server ID")
 	vpnMode     = flag.String("vpn-mode", "split", "VPN server mode, split or full")
-	debug       = flag.Bool("debug", false, "Enable debug mode")
+	debug       = flag.Bool("debug", false, "Log gRPC methods, status codes, and durations")
 )
 
 func main() {
@@ -45,18 +47,16 @@ func main() {
 		if err != nil {
 			return err
 		}
-		if *debug {
-			log.Println("headless token:", token)
-		}
 		cli, err := headless.NewClient(headless.CorplinkServerAddr, *companyCode, *vpnServerID, vpnModePb, token, *debug)
 		if err != nil {
 			return err
 		}
 
-		ctx := context.Background()
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT)
+		defer stop()
 		return cli.Run(ctx)
 	}()
-	if err != nil {
+	if err != nil && !errors.Is(err, context.Canceled) {
 		log.Printf("%s", err)
 	}
 }

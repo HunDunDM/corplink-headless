@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 
+. "$(dirname "$0")/runtime-command.sh"
+
 action=$1
 name=${2:-}
 managed_label=${3:-}
@@ -10,7 +12,7 @@ agents_dir="$HOME/Library/LaunchAgents"
 domain="gui/$(id -u)"
 
 case "$action" in
-    runtime-registered|runtime-enable|runtime-remove) label="$label_prefix.ac" ;;
+    runtime-remove) label="$label_prefix.ac" ;; # Cleanup for installations from older checkouts.
     proxy-enable|proxy-remove)
         case "$name" in
             ''|*[!a-zA-Z0-9_.-]*|[_.-]*) echo 'Invalid Apple container name.' >&2; exit 1 ;;
@@ -23,24 +25,29 @@ esac
 plist="$agents_dir/$label.plist"
 job="$domain/$label"
 
-case "$action" in
-    runtime-registered) test -f "$plist"; exit ;;
-    *-remove)
-        if /bin/launchctl print "$job" >/dev/null 2>&1; then
-            /bin/launchctl bootout "$job"
-        fi
-        rm -f "$plist"
-        exit
-        ;;
+unload_agent() {
+    if run_runtime /bin/launchctl print "$job" >/dev/null 2>&1; then
+        run_runtime /bin/launchctl bootout "$job"
+    fi
+}
+
+if [ "$action" != proxy-enable ]; then
+    unload_agent
+    run_runtime rm -f "$plist"
+    exit
+fi
+
+cli="$(command -v container)"
+case "$cli" in
+    /*) ;;
+    *) echo 'Apple container must be available through an absolute PATH entry.' >&2; exit 1 ;;
 esac
+saved_cli=''
+if [ -f "$plist" ]; then
+    saved_cli="$(/usr/bin/plutil -extract ProgramArguments.4 raw -expect string -o - "$plist" 2>/dev/null)" || saved_cli=''
+fi
 
-if [ ! -f "$plist" ]; then
-    cli="$(command -v container)"
-    case "$cli" in
-        /*) ;;
-        *) echo 'Apple container must be available through an absolute PATH entry.' >&2; exit 1 ;;
-    esac
-
+if [ "$saved_cli" != "$cli" ]; then
     mkdir -p "$agents_dir"
     stage_dir="$(mktemp -d "$agents_dir/.corplink-agent.XXXXXX")"
     trap 'rm -f "$stage_dir/job.plist"; rmdir "$stage_dir"' EXIT
@@ -50,12 +57,8 @@ if [ ! -f "$plist" ]; then
     /usr/bin/plutil -insert RunAtLoad -bool YES "$staged"
     /usr/bin/plutil -insert ProgramArguments -json '[]' "$staged"
 
-    if [ "$action" = runtime-enable ]; then
-        program='"$1" system status >/dev/null 2>&1 || exec "$1" system start --disable-kernel-install'
-        set -- /bin/sh -c "$program" corplink-ac "$cli"
-    else
-        # Exit successfully when ownership is gone. Any real container exit is retried.
-        program='cli=$1
+    # Exit successfully when ownership is gone. Any real container exit is retried.
+    program='cli=$1
 name=$2
 key=$3
 while :; do
@@ -77,10 +80,9 @@ while :; do
     "$cli" start --attach "$name"
     exit 1
 done'
-        /usr/bin/plutil -insert KeepAlive -json '{"SuccessfulExit":false}' "$staged"
-        /usr/bin/plutil -insert ThrottleInterval -integer 10 "$staged"
-        set -- /bin/sh -c "$program" corplink-proxy "$cli" "$name" "$managed_key"
-    fi
+    /usr/bin/plutil -insert KeepAlive -json '{"SuccessfulExit":false}' "$staged"
+    /usr/bin/plutil -insert ThrottleInterval -integer 10 "$staged"
+    set -- /bin/sh -c "$program" corplink-proxy "$cli" "$name" "$managed_key"
 
     arg_index=0
     for arg do
@@ -88,22 +90,21 @@ done'
         arg_index=$((arg_index + 1))
     done
     /usr/bin/plutil -lint "$staged" >/dev/null
-    mv "$staged" "$plist"
+    unload_agent
+    run_runtime mv "$staged" "$plist"
 fi
 
-if ! /bin/launchctl print "$job" >/dev/null 2>&1; then
-    /bin/launchctl bootstrap "$domain" "$plist"
+if ! run_runtime /bin/launchctl print "$job" >/dev/null 2>&1; then
+    run_runtime /bin/launchctl bootstrap "$domain" "$plist"
 fi
 
-if [ "$action" = proxy-enable ]; then
-    /bin/launchctl kickstart "$job"
-    for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-        running="$(container list --quiet)"
-        if printf '%s\n' "$running" | grep -Fxq -- "$name"; then
-            exit 0
-        fi
-        sleep 2
-    done
-    echo "Container $name did not start. Check launchctl print $job." >&2
-    exit 1
-fi
+run_runtime /bin/launchctl kickstart "$job"
+for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    running="$(run_runtime container list --quiet)"
+    if printf '%s\n' "$running" | grep -Fxq -- "$name"; then
+        exit 0
+    fi
+    sleep 2
+done
+echo "Container $name did not start. Check launchctl print $job." >&2
+exit 1

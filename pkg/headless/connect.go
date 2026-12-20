@@ -54,6 +54,9 @@ func GetVpnStatus(ctx context.Context, cli State) (bool, error) {
 }
 
 func (s *connectState) Execute(ctx context.Context, cli State) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+
 	if err := s.listVPN(ctx, cli); err != nil {
 		return fmt.Errorf("failed to listVPN: %w", err)
 	}
@@ -63,7 +66,9 @@ func (s *connectState) Execute(ctx context.Context, cli State) error {
 	const maxStatusChecks = 60
 	for attempt := range maxStatusChecks {
 		if attempt > 0 {
-			time.Sleep(time.Second)
+			if err := waitForPoll(ctx); err != nil {
+				return fmt.Errorf("VPN connection did not complete: %w", err)
+			}
 		}
 		if connected, err := GetVpnStatus(ctx, cli); err != nil {
 			return fmt.Errorf("failed to get VPN status: %w", err)

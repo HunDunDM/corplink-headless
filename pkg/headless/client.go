@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/overvenus/corplink-headless/pkg/proto"
 	"google.golang.org/grpc"
@@ -34,9 +35,10 @@ func NewClient(
 	// create gRPC connection
 	opts := []grpc.DialOption{
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithChainUnaryInterceptor(withRPCTimeout),
 	}
 	if debug {
-		opts = append(opts, grpc.WithUnaryInterceptor(unaryClientLoggerInterceptor))
+		opts = append(opts, grpc.WithChainUnaryInterceptor(unaryClientLoggerInterceptor))
 	}
 	conn, err := grpc.NewClient(CorplinkServerAddr, opts...)
 	if err != nil {
@@ -51,6 +53,12 @@ func NewClient(
 		vpnServerID:    vpnServerID,
 		vpnMode:        vpnMode,
 	}, nil
+}
+
+func withRPCTimeout(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	return invoker(ctx, method, req, reply, cc, opts...)
 }
 
 func (c *Client) GetCompanyCode() string {
@@ -132,16 +140,25 @@ func (c *Client) Run(ctx context.Context) error {
 	})
 	ctx = metadata.NewOutgoingContext(ctx, md)
 
-	steps := []Step{
-		Login(),
-		Connect(),
-		WaitExit(),
-		Disconnect(),
-	}
-	for _, step := range steps {
-		if err := step.Execute(ctx, c); err != nil {
-			return fmt.Errorf("failed to execute step %T: %w\n", step, err)
+	if err := Login().Execute(ctx, c); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
+		return fmt.Errorf("login failed: %w", err)
+	}
+	if err := Connect().Execute(ctx, c); err != nil {
+		if ctx.Err() == nil {
+			return fmt.Errorf("failed to connect VPN: %w", err)
+		}
+	} else if err := WaitExit().Execute(ctx, c); err != nil {
+		return fmt.Errorf("failed to monitor VPN: %w", err)
+	}
+
+	// Preserve RPC metadata and give disconnect its own deadline after shutdown starts.
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := Disconnect().Execute(shutdownCtx, c); err != nil {
+		return fmt.Errorf("failed to disconnect VPN: %w", err)
 	}
 	return nil
 }
@@ -157,4 +174,15 @@ type State interface {
 
 type Step interface {
 	Execute(context.Context, State) error
+}
+
+func waitForPoll(ctx context.Context) error {
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }

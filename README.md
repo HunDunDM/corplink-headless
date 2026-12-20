@@ -6,10 +6,12 @@ corplink-headless is a headless client for Corplink VPN.
 
 With the default `RUNTIME=auto`, the same commands work on both platforms.
 
-- **Linux** uses Docker. Start the Docker engine first.
+- **Linux** uses Docker. Install and start Docker Engine first. `make install`
+  checks that the Docker CLI can reach the engine.
 - **macOS** uses [Apple container](#apple-container-on-macos) on Apple silicon
-  with macOS 26 or later. Run `make install` for first-time setup. If an
-  existing installation is stopped, run `container system start`.
+  with macOS 26 or later. Follow the [Homebrew setup](#setup-and-login-startup)
+  before starting the project, or follow the [Docker setup](#docker-on-macos)
+  to use Docker mode.
 
 Copy `config.env.example` to `config.env` and replace `COMPANY_CODE=example` with
 your company code. Use unquoted `KEY=value` assignments. If `config.env` is
@@ -21,7 +23,10 @@ make logs
 ```
 
 `make start` builds the local image if needed, then creates or resumes the
-container. Scan the QR code in the logs with the Feilian app. When you see
+container. On macOS in Apple container mode, it stops the running BuildKit VM
+after the build or when the image already exists, before starting the proxy.
+The builder and its cache stay available for the next build. Scan the QR code
+in the logs with the Feilian app. When you see
 `login success`, press Ctrl+C and then `q` to exit the log viewer.
 
 Configure your client to use **HTTP or SOCKS5 at `127.0.0.1:8888`**. Docker and
@@ -71,19 +76,44 @@ make logs                           # scan the QR code, watch login
 make status                         # supervised services
 make shell                          # shell inside the container
 make stop                           # stop the container and keep the saved login
+make restart                        # stop, then start with the saved login
+make upgrade                        # upgrade Apple container or show Docker Desktop instructions
 make destroy                        # remove the container and locally built images
-make uninstall                      # clean up project resources and login startup
+make uninstall                      # clean up project resources and uninstall an empty macOS engine
 ```
 
 `make stop` preserves the container's filesystem and Feilian login state.
 With Docker, it also disables the restart policy so the container stays
 stopped after a Docker daemon restart. `make start` restores `--restart=always`
-after successfully starting the container.
+after successfully starting the container. `make restart` runs `make stop`
+followed by `make start` if the stop succeeds.
 
 With Apple container, `make stop` removes the proxy LaunchAgent even if the
 container has already been deleted. `make uninstall` removes this project's
-LaunchAgents and resources in the selected runtime. It keeps the Apple
-container CLI and login tasks installed by other projects.
+containers and images in the selected runtime, plus the project's proxy
+LaunchAgents in Apple container mode. It then lists any remaining containers
+and images, as well as persistent volumes in Apple container mode, with
+commands you can run to remove individual resources.
+Run only the commands for resources you no longer use, then rerun
+`make uninstall` while the selected engine is still available. The Apple
+BuildKit VM and base images are shared with other projects and are left for
+manual removal.
+
+For a Docker builder managed by Buildx, use `docker buildx ls` to find the
+builder and `docker buildx rm BUILDER` to remove its registration and container.
+
+On macOS, with an empty engine and no volumes, Apple container mode removes the
+legacy engine LaunchAgent, stops the engine, and uninstalls the running
+installation. Both Homebrew and official `.pkg` uninstalls delete the default
+Apple container data directory, including service images, BuildKit caches, and
+kernels, and remove user settings. For Homebrew, `make uninstall` also
+unregisters the login service. For the official `.pkg`, it calls Apple's
+uninstaller with `-d`.
+An engine using a custom data directory requires manual cleanup.
+Docker mode disables Docker Desktop login startup and removes its cask when the
+selected engine is the local Homebrew-installed Docker Desktop. The cask
+uninstall preserves Docker Desktop's local data files and shared Docker CLI
+configuration.
 
 ## Configuration
 
@@ -94,11 +124,10 @@ On Linux with Docker, you can also route traffic directly to the container,
 which applies SNAT to forwarded traffic.
 
 To select a runtime explicitly, set `RUNTIME=docker` or `RUNTIME=container`
-in `config.env`. `make install` checks the Docker engine in Docker mode.
-`make build` rebuilds `IMAGE` (default `corplink-headless:local`) in the selected
-runtime's local image store. Docker uses the engine's default architecture.
-Apple container builds for ARM64. `GOPROXY` controls Go module downloads
-during the build.
+in `config.env`. `make build` rebuilds `IMAGE` (default `corplink-headless:local`)
+in the selected runtime's local image store. Docker uses the engine's default
+architecture. Apple container builds for ARM64. `GOPROXY` controls Go module
+downloads during the build.
 
 Docker names the container `CONTAINER_NAME` (default `corplink-headless`).
 Apple container uses `DEVICE_HOSTNAME.CONTAINER_NAME` (default
@@ -114,6 +143,31 @@ the saved login. To apply the new settings, run `make destroy` and then
 `make start` with the same runtime and any other Make variable overrides.
 Recreating the container clears its saved login state.
 
+## Docker on macOS
+
+```bash
+make install RUNTIME=docker
+```
+
+- If `docker info` can reach an engine, the project will use that engine. Enable
+  automatic startup in the engine's settings or service manager.
+- If the `docker` CLI is installed and the engine is unreachable, start your
+  existing engine or install Docker Desktop manually with
+  `brew install --cask docker-desktop`.
+- If the CLI is missing, the installer looks for Docker Desktop, Colima,
+  OrbStack, and Rancher Desktop. If it finds one, set up its Docker CLI and rerun
+  `make install`. If it finds none, it installs Docker Desktop with Homebrew.
+
+For Docker Desktop, open the app and complete its first-run setup. In
+**Settings > General**, enable **Start Docker Desktop when you sign in to your
+computer**. If the CLI is missing from `PATH`, check the CLI tools location
+under **Settings > Advanced** and open a new terminal.
+
+Set `RUNTIME=docker` in `config.env` for subsequent project commands. Once the
+engine is running, `make start` creates or resumes the proxy and sets its
+restart policy. In Docker mode, `make upgrade` directs you to **Check for
+updates** in Docker Desktop.
+
 ## Apple container on macOS
 
 [Apple container](https://github.com/apple/container) runs each Linux container
@@ -123,14 +177,68 @@ macOS 26 or later.
 
 ### Setup and login startup
 
-On a new installation, `make install` installs the `container` CLI, initializes
-the Linux kernel and registers the Apple container service to start at login.
-If the CLI is already installed, run `make install FORCE=1` to register the
-service for login startup.
+`make install` checks for TCP and UDP conflicts on port 53 (vmnet DNS) and
+on the API server's IPv4 loopback ports 1053 and 2053. If another process
+such as Clash occupies one of those ports, move or disable that listener
+before retrying.
+
+It then checks for an existing `container` CLI and uses Homebrew if it
+needs to install one. For Homebrew installations, it pins the installed
+version and registers the engine for macOS login startup. It reuses a healthy,
+registered service.
+Once the engine is ready, it installs the recommended Linux kernel if the
+default kernel is missing. For an existing `.pkg` installation, follow the
+[migration steps](#switching-from-the-previous-pkg-setup) to enable Homebrew
+service management.
+
+```bash
+make install RUNTIME=container
+```
 
 `make start` registers a separate proxy LaunchAgent. At login, the agent waits
 for the Apple container service to become ready, then starts the existing
 container. It also restarts the container if it exits.
+
+### Upgrading Apple container
+
+With Apple container selected, use `make upgrade` to upgrade its Homebrew installation.
+If Homebrew has an update, the command stops the engine, temporarily removes
+its pin if present, upgrades the formula, and restores the previous pin and
+service settings. It also downloads and installs the recommended Linux kernel
+with `container system kernel set --recommended --force`, even when the
+formula is already current.
+
+```bash
+make upgrade
+```
+
+An engine upgrade interrupts running containers. If the proxy LaunchAgent is
+enabled, it resumes the existing Corplink container when the engine is ready.
+A kernel-only upgrade leaves running containers running. If the engine was
+stopped, the command starts it temporarily to install the kernel and stops it
+afterward. Existing containers continue to use the kernel saved in their
+bundles. New containers use the updated default.
+
+If the Homebrew upgrade fails, the command attempts to restore the previous
+pin and running state using the installed formula.
+
+### Switching from the previous `.pkg` setup
+
+With the old service running, stop the proxy using the same project
+configuration you used to start it. Remove the previous project's runtime
+LaunchAgent and use Apple's `-k` option to keep the user data.
+
+```bash
+make stop
+sh ./scripts/apple-launch-agent.sh runtime-remove
+container system stop
+/usr/local/bin/uninstall-container.sh -k
+```
+
+Run `make install RUNTIME=container` to install `container` with Homebrew and
+register its login startup.
+The existing kernel stays with your user data. Run `make start` to resume
+the proxy and register its LaunchAgent with the Homebrew CLI path.
 
 ### Hostname and device ID
 
