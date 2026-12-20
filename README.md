@@ -62,10 +62,12 @@ Apple container both publish the shared proxy port on the host's loopback
 interface by default. Only clients on the host can use this published address.
 3proxy uses Feilian's local DNS so split-domain names resolve to the virtual
 addresses routed through the VPN tunnel. Other container DNS requests are
-redirected on the physical interface to the headless client's DNS-over-TLS
-proxy, which uses `223.5.5.5:853` or `8.8.8.8:853`. This keeps public DNS
-requests from leaving the physical container interface as plaintext. DNS
-traffic sent through the Feilian `utun` interface is not redirected.
+DNATed on the physical interface to the headless client's DNS-over-TLS proxy,
+which uses `223.5.5.5:853` or `8.8.8.8:853`. The proxy listens on the
+container's IPv4 addresses, while the firewall only permits loopback access
+to its listening port. This keeps public DNS requests from leaving the
+physical container interface as plaintext. DNS traffic sent through the
+Feilian `utun` interface is not redirected.
 
 ## Sign in again
 
@@ -388,10 +390,18 @@ its own login state.
 
 `make start` configures `223.5.5.5` as the container's initial resolver and
 grants `NET_ADMIN` so Feilian can create its TUN interface and routes. The
-`iptables` DNS redirect and NAT rules in `startup.sh` also require `NET_RAW`.
-After Feilian creates `utun`, `fixroute` changes only the container's default
-route to that interface. Feilian's more-specific enterprise routes remain
-unchanged. When `utun` disappears, it restores the physical default route.
+`iptables` DNS DNAT and filtering rules in `startup.sh` also require `NET_RAW`.
+After Feilian creates `utun` and installs its explicit `223.5.5.5` physical
+DNS route, `fixroute` waits for a non-empty, stable snapshot of Feilian's
+`utun` routes across two polling intervals before changing only the container's
+default route to that interface. It also verifies that both the route table and
+the kernel's selected path for `223.5.5.5` still use the physical interface.
+The configured DoT endpoints and Feilian's IPv4 `ProtectedRoute` entries stay
+on the physical interface, so the VPN control channel cannot be routed back
+into its own tunnel. This prevents the default route switch from racing
+Feilian's VPN route setup. Feilian's more-specific enterprise routes remain
+unchanged. When `utun` or the physical DNS route disappears, it restores the
+physical default route.
 Feilian uses `127.0.0.1:31080` and `127.0.0.1:31443` for browser quick login
 inside the container. These ports stay inside the VM.
 

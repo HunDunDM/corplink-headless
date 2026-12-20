@@ -130,28 +130,100 @@ EOF
 #!/bin/bash
 set -u
 
-physical_default="\$(ip -4 route show default | head -n 1)"
+physical_default="\${CORPLINK_PHYSICAL_DEFAULT:-\$(ip -4 route show default | awk '\$0 !~ / dev utun([[:space:]]|$)/ {print; exit}')}"
+physical_interface="\$(printf '%s\n' "\$physical_default" | awk '{for (position = 1; position <= NF; position++) if (\$position == "dev") {print \$(position + 1); exit}}')"
+physical_gateway="\$(printf '%s\n' "\$physical_default" | awk '{for (position = 1; position <= NF; position++) if (\$position == "via") {print \$(position + 1); exit}}')"
+route_snapshot=''
+route_snapshot_stable=0
+routes_initialized=false
+required_stable_cycles=2
 
 utun_ready() {
     [[ -d /sys/class/net/utun ]] || return 1
     ip -4 addr show dev utun | grep -Eq '[[:space:]]inet [0-9]+[.][0-9]+[.][0-9]+[.]'
 }
 
-configure_utun() {
-    if ! utun_ready; then
-        if [[ -n "\$physical_default" ]]; then
-            current_default=\$(ip -4 route show default | head -n 1)
-            [[ "\$current_default" = "\$physical_default" ]] || ip -4 route replace \$physical_default || true
+reset_route_readiness() {
+    route_snapshot=''
+    route_snapshot_stable=0
+    routes_initialized=false
+}
+
+ensure_physical_routes() {
+    [[ -n "\$physical_interface" ]] || return
+    protected_config=/opt/Corplink/vpn.conf
+    {
+        printf '%s\n' 223.5.5.5 8.8.8.8
+        if [[ -r "\$protected_config" ]]; then
+            grep -o '"Network":"[0-9.]*","Mask":[0-9]*' "\$protected_config" 2>/dev/null |
+                sed -E 's/"Network":"([^"]+)","Mask":([0-9]+)/\1\/\2/' || true
         fi
+    } | while IFS= read -r destination; do
+        [[ -n "\$destination" ]] || continue
+        if [[ -n "\$physical_gateway" ]]; then
+            ip -4 route replace "\$destination" via "\$physical_gateway" dev "\$physical_interface" || true
+        else
+            ip -4 route replace "\$destination" dev "\$physical_interface" || true
+        fi
+    done
+}
+
+vpn_routes_ready() {
+    if ! utun_ready || [[ -z "\$physical_interface" ]]; then
+        reset_route_readiness
+        return 1
+    fi
+    dns_route=\$(ip -4 route show 223.5.5.5)
+    dns_route_get=\$(ip -4 route get 223.5.5.5)
+    if [[ "\$dns_route" != *" dev \$physical_interface"* ]] ||
+        [[ "\$dns_route_get" != *" dev \$physical_interface"* ]]; then
+        reset_route_readiness
+        return 1
+    fi
+    [[ "\$routes_initialized" == true ]] && return 0
+    # Compare a canonical snapshot so route ordering does not look like a
+    # topology change. Include non-main tables because Feilian may install
+    # split routes through policy routing.
+    current_snapshot=\$(ip -4 route show table all dev utun | LC_ALL=C sort)
+    if [[ -z "\$current_snapshot" ]]; then
+        reset_route_readiness
+        return 1
+    fi
+    if [[ "\$current_snapshot" != "\$route_snapshot" ]]; then
+        route_snapshot="\$current_snapshot"
+        route_snapshot_stable=0
+        return 1
+    fi
+    ((route_snapshot_stable += 1))
+    if ((route_snapshot_stable < required_stable_cycles)); then
+        return 1
+    fi
+    routes_initialized=true
+}
+
+restore_physical_default() {
+    if [[ -n "\$physical_default" ]]; then
+        current_default=\$(ip -4 route show default | head -n 1)
+        [[ "\$current_default" = "\$physical_default" ]] || ip -4 route replace \$physical_default || true
+    fi
+}
+
+configure_utun() {
+    # Feilian creates utun before adding all VPN routes. Its explicit
+    # 223.5.5.5 bypass route is the completion sentinel because public DNS
+    # must keep using the physical gateway while the default route changes.
+    ensure_physical_routes
+    if ! vpn_routes_ready; then
+        restore_physical_default
         return
     fi
 
-    current_default=\$(ip -4 route show default | head -n 1)
-    [[ "\$current_default" == *" dev utun"* ]] || ip -4 route replace default dev utun || true
     mtu=\$(cat /sys/class/net/utun/mtu 2>/dev/null || true)
     if [[ "\$mtu" =~ ^[0-9]+$ ]] && [[ "\$mtu" -ne 1200 ]]; then
         ifconfig utun mtu 1200 || true
     fi
+    current_default=\$(ip -4 route show default | head -n 1)
+    [[ "\$current_default" == *" dev utun"* ]] || ip -4 route replace default dev utun || true
 }
 
 while true; do

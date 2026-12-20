@@ -14,7 +14,10 @@ import (
 )
 
 const (
-	listenAddress = "127.0.0.1:1053"
+	// Listen on every IPv4 address because startup.sh DNATs physical-interface
+	// DNS traffic to the container's eth0 address. Feilian's DNS socket does
+	// not accept the loopback return path used by REDIRECT.
+	listenAddress = "0.0.0.0:1053"
 	queryTimeout  = 5 * time.Second
 )
 
