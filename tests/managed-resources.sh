@@ -28,7 +28,12 @@ case "$1 ${2:-}" in
             '{{.Image}}') echo "${old_image:-sha256:project}" ;;
             '{{.Config.Hostname}}') echo ubuntu ;;
             '{{.State.Running}}') echo "${container_running:-true}" ;;
-            *'.Config.Env'*) echo 'COMPANY_CODE=examplecorp' ;;
+            *'.Config.Env'*)
+                echo 'COMPANY_CODE=examplecorp'
+                if [ "${old_mfa_present:-0}" = 1 ]; then
+                    printf 'MFA_METHOD=%s\n' "${old_mfa:-}"
+                fi
+                ;;
             *'.HostConfig.PortBindings'*) echo '127.0.0.1|8888' ;;
             *) exit 1 ;;
         esac
@@ -68,7 +73,7 @@ SH
 chmod +x "$test_dir/docker"
 
 destroy() {
-    PATH="$test_dir:$PATH" forbid_images=1 sh "$repo_root/scripts/local-resources.sh" destroy docker corplink \
+    PATH="$test_dir:$PATH" forbid_images=1 sh "$repo_root/scripts/managed-resources.sh" destroy docker corplink \
         io.github.overvenus.corplink-headless.managed=true
 }
 
@@ -81,7 +86,7 @@ test "$(cat "$resource_log")" = "$(printf '%s\n' stopped removed-container)"
 echo 'Destroy removes only the named container and skips image cleanup.'
 
 clean() {
-    PATH="$test_dir:$PATH" sh "$repo_root/scripts/local-resources.sh" clean docker \
+    PATH="$test_dir:$PATH" sh "$repo_root/scripts/managed-resources.sh" clean docker \
         io.github.overvenus.corplink-headless.managed=true
 }
 
@@ -98,8 +103,9 @@ echo 'Clean removes managed aliases and old builds but preserves images in use.'
 
 start() {
     PATH="$test_dir:$PATH" existing_container=1 container_running="${container_running:-false}" DEVICE_HOSTNAME=ubuntu PROXY_BIND=127.0.0.1 \
+        old_mfa_present="${old_mfa_present:-0}" old_mfa="${old_mfa:-}" \
         company_code="$1" proxy_port="$2" old_image="$3" \
-        sh "$repo_root/scripts/local-resources.sh" start docker corplink \
+        sh "$repo_root/scripts/managed-resources.sh" start docker corplink \
         io.github.overvenus.corplink-headless.managed=true corplink-headless:local
 }
 
@@ -126,12 +132,17 @@ if start examplecorp 8888 sha256:older 2> "$test_dir/errors"; then exit 1; fi
 grep -Fq 'different image' "$test_dir/errors"
 test ! -s "$resource_log"
 
+if old_mfa_present=1 old_mfa=otp MFA_METHOD=mobile start examplecorp 8888 sha256:project 2> "$test_dir/errors"; then exit 1; fi
+grep -Fq 'different verification method' "$test_dir/errors"
+if old_mfa_present=1 old_mfa=mobile MFA_METHOD=mobile start examplecorp 8888 sha256:project; then :; else exit 1; fi
+
 echo 'Local resource startup preserves containers with stale configuration.'
 
 # Existing containers support unattended start and restart at the Make entry point.
+: > "$resource_log"
 mkdir "$test_dir/scripts"
 cp "$repo_root/Makefile" "$test_dir/"
-for script in check-config local-resources runtime-command; do
+for script in check-config managed-resources runtime-command; do
     cp "$repo_root/scripts/$script.sh" "$test_dir/scripts/"
 done
 printf '%s\n' COMPANY_CODE=examplecorp PROXY_PORT=8888 RUNTIME=docker GOPROXY=direct \
@@ -156,7 +167,7 @@ if grep -Fq 'docker exec' "$test_dir/commands"; then exit 1; fi
 
 stop() {
     PATH="$test_dir:$PATH" existing_container=1 container_running="$1" \
-        sh "$repo_root/scripts/local-resources.sh" stop docker corplink \
+        sh "$repo_root/scripts/managed-resources.sh" stop docker corplink \
         io.github.overvenus.corplink-headless.managed=true
 }
 

@@ -64,7 +64,7 @@ else
 $(error RUNTIME must be auto, docker, or container)
 endif
 
-local_resources := sh ./scripts/local-resources.sh
+local_resources := sh ./scripts/managed-resources.sh
 resource_args = "$(runtime)" "$$container_name" "$(managed_label)"
 ensure_company_code = [ "$(origin COMPANY_CODE)" = environment ] && [ -n "$$company_code" ] || { echo 'Set COMPANY_CODE in config.env so it can be used on subsequent starts.' >&2; exit 1; }
 

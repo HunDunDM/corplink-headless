@@ -51,6 +51,15 @@ check_proxy_binding() {
     fi
 }
 
+check_mfa_method() {
+    old_method=$1
+    old_present=$2
+    expected_method=${MFA_METHOD:-otp}
+    [ "$old_present" = true ] || old_method=otp
+    [ "$old_method" = "$expected_method" ] ||
+        start_mismatch 'verification method' 'MFA_METHOD in config.env'
+}
+
 check_docker_container() {
     old_image="$(run_runtime docker container inspect --format '{{.Image}}' "$1")"
     new_image="$(run_runtime docker image inspect --format '{{.Id}}' "$configured_image")"
@@ -59,6 +68,13 @@ check_docker_container() {
     [ "$old_hostname" = "$DEVICE_HOSTNAME" ] || start_mismatch 'device hostname' 'the DEVICE_HOSTNAME setting'
     old_env="$(run_runtime docker container inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$1")"
     printf '%s\n' "$old_env" | grep -Fxq -- "COMPANY_CODE=$company_code" || start_mismatch 'company code' 'COMPANY_CODE in config.env'
+    old_mfa=''
+    old_mfa_present=false
+    if printf '%s\n' "$old_env" | grep -Eq '^MFA_METHOD='; then
+        old_mfa_present=true
+        old_mfa="$(printf '%s\n' "$old_env" | sed -n 's/^MFA_METHOD=//p')"
+    fi
+    check_mfa_method "$old_mfa" "$old_mfa_present"
     binding="$(run_runtime docker container inspect --format '{{range index .HostConfig.PortBindings "8888/tcp"}}{{.HostIp}}|{{println .HostPort}}{{end}}' "$1")"
     check_proxy_binding "${binding%%|*}" "${binding#*|}"
 }
@@ -71,6 +87,13 @@ check_apple_container() {
     old_env="$(apple_xml "$1" 0.configuration.initProcess.environment)"
     old_company="$(printf '%s\n' "$old_env" | /usr/bin/xmllint --xpath 'string(/plist/array/string[starts-with(.,"COMPANY_CODE=")][last()])' -)"
     [ "$old_company" = "COMPANY_CODE=$company_code" ] || start_mismatch 'company code' 'COMPANY_CODE in config.env'
+    old_mfa=''
+    old_mfa_present=false
+    if printf '%s\n' "$old_env" | grep -Fq -- 'MFA_METHOD='; then
+        old_mfa_present=true
+        old_mfa="$(printf '%s\n' "$old_env" | /usr/bin/xmllint --xpath 'string(/plist/array/string[starts-with(.,"MFA_METHOD=")][last()])' - | sed 's/^MFA_METHOD=//')"
+    fi
+    check_mfa_method "$old_mfa" "$old_mfa_present"
     port_key=0.configuration.publishedPorts.0
     port="$(apple_value "$1" "$port_key.containerPort" 2>/dev/null)" || start_mismatch 'proxy address or port' 'PROXY_PORT in config.env and the PROXY_BIND setting'
     proto="$(apple_value "$1" "$port_key.proto")"

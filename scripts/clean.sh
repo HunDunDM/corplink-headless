@@ -10,25 +10,11 @@ cleanup_status=0
 clean_docker() (
     command -v docker >/dev/null 2>&1 || return 0
 
-    # Discover the local socket before cleaning and keep using that endpoint.
-    if [ -z "${DOCKER_CONTEXT:-}" ] && [ -n "${DOCKER_HOST:-}" ]; then
-        endpoint=$DOCKER_HOST
-    elif ! endpoint="$(run_runtime docker context inspect --format '{{(index .Endpoints "docker").Host}}')"; then
-        echo 'Could not determine the Docker endpoint. Skipping Docker cleanup.' >&2
-        return 0
-    fi
-    case "$endpoint" in
-        unix://*) ;;
-        *) echo 'The selected Docker context has no local Unix socket. Skipping Docker cleanup.' >&2; return 0 ;;
-    esac
-    unset DOCKER_CONTEXT
-    export DOCKER_HOST="$endpoint"
-
     if ! run_runtime docker info >/dev/null 2>&1; then
         echo 'Docker is unavailable. Start its engine and rerun make clean to remove its resources.' >&2
         return 0
     fi
-    sh "$script_dir/local-resources.sh" clean docker "$managed_label"
+    sh "$script_dir/managed-resources.sh" clean docker "$managed_label"
 )
 
 clean_apple_container() {
@@ -45,7 +31,7 @@ clean_apple_container() {
         echo 'Apple container is unavailable. Start its engine and rerun make clean to remove its resources.' >&2
         return 0
     fi
-    sh "$script_dir/local-resources.sh" clean container "$managed_label"
+    sh "$script_dir/managed-resources.sh" clean container "$managed_label"
 }
 
 clean_docker || cleanup_status=1

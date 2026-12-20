@@ -25,7 +25,7 @@ chmod +x "$test_dir/docker"
 build_diagnostic() {
     ENGINE_INFO="$1" DOCKER_CONTEXT_NAME="$2" BUILDX_AVAILABLE="${3:-0}" PATH="$test_dir:$PATH" \
         build_goproxy=direct configured_image=corplink-headless:local \
-        sh "$repo_root/scripts/local-resources.sh" build docker corplink \
+        sh "$repo_root/scripts/managed-resources.sh" build docker corplink \
         io.github.overvenus.corplink-headless.managed=true corplink-headless:local \
         >"$test_dir/result" 2>"$test_dir/errors"
 }

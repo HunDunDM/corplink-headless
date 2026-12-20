@@ -14,10 +14,10 @@ SH
 
 # Use the platform parsers on macOS. Simulate only the required lookups on Linux.
 if [ "$(uname -s)" = Darwin ]; then
-    cp "$repo_root/scripts/local-resources.sh" scripts/
+    cp "$repo_root/scripts/managed-resources.sh" scripts/
 else
     sed 's|/usr/bin/plutil|plutil|g; s|/usr/bin/xmllint|xmllint|g' \
-        "$repo_root/scripts/local-resources.sh" > scripts/local-resources.sh
+        "$repo_root/scripts/managed-resources.sh" > scripts/managed-resources.sh
     cp "$repo_root/tests/fixtures/plutil" plutil
     printf '#!/bin/sh\ncat\n' > xmllint
     chmod +x plutil xmllint
@@ -55,17 +55,17 @@ mkdir no-cli
 ln -s /bin/sh no-cli/sh
 ln -s "$(command -v dirname)" no-cli/dirname
 for action in stop destroy; do
-    if PATH="$test_dir/no-cli" sh scripts/local-resources.sh "$action" container ubuntu.one "$label" 2> errors; then exit 1; fi
+    if PATH="$test_dir/no-cli" sh scripts/managed-resources.sh "$action" container ubuntu.one "$label" 2> errors; then exit 1; fi
     grep -Fq "retry make $action" errors
     test "$(cat actions)" = 'proxy-remove ubuntu.one'
     rm actions
 done
-sh scripts/local-resources.sh start container ubuntu.one "$label" changed:local > result
+sh scripts/managed-resources.sh start container ubuntu.one "$label" changed:local > result
 grep -Fq 'Container ubuntu.one is already running' result
 test ! -e actions
 restart() {
     company_code="$1" proxy_port=8888 PROXY_BIND=127.0.0.1 \
-        sh scripts/local-resources.sh restart container ubuntu.one "$label" old:local </dev/null
+        sh scripts/managed-resources.sh restart container ubuntu.one "$label" old:local </dev/null
 }
 if restart changed 2> errors; then exit 1; fi
 grep -Fq 'different company code' errors
@@ -74,10 +74,10 @@ restart fixture
 test "$(cat actions)" = "$(printf '%s\n' 'proxy-remove ubuntu.one' 'stop ubuntu.one' "proxy-enable ubuntu.one $label")"
 : > actions
 stopped=ubuntu.one company_code=fixture proxy_port=8888 PROXY_BIND=127.0.0.1 \
-    sh scripts/local-resources.sh start container ubuntu.one "$label" old:local </dev/null
+    sh scripts/managed-resources.sh start container ubuntu.one "$label" old:local </dev/null
 test "$(cat actions)" = "proxy-enable ubuntu.one $label"
 : > actions
-sh scripts/local-resources.sh destroy container ubuntu.one "$label"
+sh scripts/managed-resources.sh destroy container ubuntu.one "$label"
 test "$(cat actions)" = "$(printf '%s\n' 'proxy-remove ubuntu.one' 'stop ubuntu.one' 'delete ubuntu.one')"
 test ! -e queries
 
@@ -107,7 +107,7 @@ with open("broken.json", "w") as f:
 PY
 
 : > actions
-sh scripts/local-resources.sh clean container "$label" 2> errors
+sh scripts/managed-resources.sh clean container "$label" 2> errors
 grep -Fq 'Image in-use is in use' errors
 grep -Fq 'Image shared is in use' errors
 test "$(cat actions)" = "$(printf '%s\n' 'proxy-remove ubuntu.two' 'stop ubuntu.two' 'delete ubuntu.two' \
@@ -117,21 +117,21 @@ test "$(cat queries)" = images
 # Without a remaining container both descriptor and variant references are free.
 : > actions
 touch deleted-unrelated
-sh scripts/local-resources.sh clean container "$label"
+sh scripts/managed-resources.sh clean container "$label"
 test "$(cat actions)" = "$(printf '%s\n' 'image delete in-use' 'image delete shared' \
     'image delete legacy' 'image delete alias' 'image delete registry.example:5000/team/vpn:v1')"
 
 # An unreadable second digest cannot authorize removing the entire reference.
 : > actions
 mv broken.json images.json
-if sh scripts/local-resources.sh clean container "$label" 2> errors; then exit 1; fi
+if sh scripts/managed-resources.sh clean container "$label" 2> errors; then exit 1; fi
 test ! -s actions
 
 for invalid in '' '{}' '[] []' '[{"configuration":{"name":"bad"}}]'; do
     printf '%s\n' "$invalid" > images.json
-    if sh scripts/local-resources.sh clean container "$label" 2> errors; then exit 1; fi
+    if sh scripts/managed-resources.sh clean container "$label" 2> errors; then exit 1; fi
     test ! -s actions
 done
 echo '[]' > images.json
-sh scripts/local-resources.sh clean container "$label"
+sh scripts/managed-resources.sh clean container "$label"
 test ! -s actions

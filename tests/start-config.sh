@@ -51,7 +51,7 @@ with TemporaryDirectory() as directory:
     root = Path(directory)
     (root / "scripts").mkdir()
     for path in ("Makefile", "config.env.example", "scripts/check-config.sh", "scripts/runtime-command.sh",
-                 "scripts/local-resources.sh"):
+                 "scripts/managed-resources.sh"):
         shutil.copyfile(repo / path, root / path)
 
     docker = root / "docker"
@@ -188,7 +188,7 @@ with TemporaryDirectory() as directory:
 
     saved = config.read_text()
     # Reject bad overrides before restart has a chance to stop the proxy.
-    (root / "scripts/local-resources.sh").write_text('#!/bin/sh\ntouch runtime-called\n')
+    (root / "scripts/managed-resources.sh").write_text('#!/bin/sh\ntouch runtime-called\n')
     for setting in ("PROXY_PORT=0", "PROXY_PORT=65536", "PROXY_PORT=1a", "MFA_METHOD=bogus", "GOPROXY=broken",
                     "GOPROXY=https://first.example.org|https://user:secret@second.example.org"):
         key, value = setting.split("=", 1)
@@ -203,7 +203,7 @@ with TemporaryDirectory() as directory:
     assert "Invalid GOPROXY" in output and "secret" not in output + config.read_text()
     assert "GOPROXY=https://goproxy.cn,direct" in config.read_text()
     config.write_text(saved)
-    shutil.copyfile(repo / "scripts/local-resources.sh", root / "scripts/local-resources.sh")
+    shutil.copyfile(repo / "scripts/managed-resources.sh", root / "scripts/managed-resources.sh")
     for key in ("COMPANY_CODE", "MFA_METHOD", "RUNTIME", "PROXY_PORT", "GOPROXY", "IMAGE",
                 "DEVICE_HOSTNAME", "CONTAINER_NAME", "PROXY_BIND"):
         config.write_text(saved + f"\n{key}=   # intentionally empty\n")

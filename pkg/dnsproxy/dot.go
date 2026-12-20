@@ -32,9 +32,10 @@ type Server struct {
 }
 
 type client struct {
-	mu     sync.Mutex
-	conn   *dns.Conn
-	client *dns.Client
+	mu       sync.Mutex
+	conn     *dns.Conn
+	client   *dns.Client
+	upstream string
 }
 
 // Start starts the IPv4 UDP and TCP listeners used by the iptables redirect.
@@ -77,15 +78,19 @@ func Start(ctx context.Context) (*Server, error) {
 }
 
 func newClient() *client {
+	return newClientFor(upstreamAddress, upstreamServerName)
+}
+
+func newClientFor(address, serverName string) *client {
 	return &client{client: &dns.Client{
 		Net:     "tcp-tls",
 		Timeout: queryTimeout,
 		Dialer:  &net.Dialer{Timeout: queryTimeout},
 		TLSConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12,
-			ServerName: upstreamServerName,
+			ServerName: serverName,
 		},
-	}}
+	}, upstream: address}
 }
 
 func (s *Server) serve(server *dns.Server) {
@@ -146,7 +151,7 @@ func (c *client) exchange(ctx context.Context, request *dns.Msg) (*dns.Msg, erro
 		}
 		requestContext, cancel := context.WithTimeout(ctx, queryTimeout)
 		if c.conn == nil {
-			conn, err := c.client.DialContext(requestContext, upstreamAddress)
+			conn, err := c.client.DialContext(requestContext, c.upstream)
 			if err != nil {
 				cancel()
 				return nil, fmt.Errorf("connect DNS-over-TLS upstream: %w", err)

@@ -66,13 +66,13 @@ write_supervisor_programs() {
     # are ready, without adding another long-running service.
     cat <<'EOF' >/usr/local/bin/wait-for-dns.sh
 #!/bin/bash
-for attempt in {1..50}; do
+for attempt in {1..300}; do
     if (exec 3<>/dev/tcp/127.0.0.1/1053; exec 3>&-) 2>/dev/null; then
         exec /opt/Corplink/corplink-service
     fi
     sleep 0.1
 done
-echo 'DNS-over-TLS proxy did not become ready' >&2
+echo 'DNS-over-TLS proxy did not become ready within 30 seconds' >&2
 exit 1
 EOF
     chmod +x /usr/local/bin/wait-for-dns.sh
@@ -101,11 +101,13 @@ EOF
 [program:corplink]
 command=/usr/local/bin/wait-for-dns.sh
 autostart=true
-autorestart=true
+autorestart=unexpected
+exitcodes=0,1
 stderr_logfile=/var/log/corplink/stderr.log
 stdout_logfile=/var/log/corplink/stdout.log
 priority=2
 startsecs=3
+startretries=5
 EOF
 
     install -D -m 0644 "${script_dir}/3proxy.cfg" /etc/3proxy/3proxy.cfg

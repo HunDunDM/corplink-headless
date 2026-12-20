@@ -17,8 +17,7 @@ cat > "$test_dir/docker" <<'SH'
 #!/bin/sh
 set -eu
 case "$1 ${2:-}" in
-    'context inspect') printf '%s\n' "${docker_endpoint:-unix:///docker.sock}" ;;
-    'info ') [ "$DOCKER_HOST" = unix:///docker.sock ] ;;
+    'info ') ;;
     *) exit 90 ;;
 esac
 SH
@@ -28,7 +27,7 @@ cat > "$test_dir/container" <<'SH'
 [ "$*" = 'system status' ] && [ "${apple_running:-1}" = 1 ]
 SH
 
-cat > "$test_dir/local-resources.sh" <<'SH'
+cat > "$test_dir/managed-resources.sh" <<'SH'
 #!/bin/sh
 set -eu
 [ "$#" = 3 ] && [ "$1" = clean ] && [ "$3" = io.github.overvenus.corplink-headless.managed=true ] || exit 90
@@ -50,6 +49,12 @@ clean() {
         io.github.overvenus.corplink-headless.managed=true
 }
 
+remote_clean() {
+    : > "$cleanup_log"
+    DOCKER_CONTEXT= DOCKER_HOST=ssh://elsewhere PATH="$test_dir:$PATH" sh "$test_dir/clean.sh" \
+        io.github.overvenus.corplink-headless.managed=true
+}
+
 clean
 both_engines="$(printf '%s\n' 'docker resources' 'container resources' 'Apple startup entries')"
 test "$(cat "$cleanup_log")" = "$both_engines"
@@ -60,8 +65,8 @@ test "$(cat "$cleanup_log")" = 'docker resources'
 apple_running=0 clean
 test "$(cat "$cleanup_log")" = "$(printf '%s\n' 'docker resources' 'Apple startup entries')"
 
-docker_endpoint=ssh://elsewhere clean
-test "$(cat "$cleanup_log")" = "$(printf '%s\n' 'container resources' 'Apple startup entries')"
+remote_clean
+test "$(cat "$cleanup_log")" = "$both_engines"
 
 if docker_cleanup_status=1 clean; then exit 1; fi
 test "$(cat "$cleanup_log")" = "$both_engines"
@@ -72,7 +77,7 @@ test "$(cat "$cleanup_log")" = "$both_engines"
     cd "$test_dir"
     mkdir scripts
     cp "$repo_root/Makefile" .
-    for script in check-config clean runtime-command local-resources uninstall-runtime; do
+    for script in check-config clean runtime-command managed-resources uninstall-runtime; do
         cp "$repo_root/scripts/$script.sh" scripts/
     done
     cp apple-launch-agent.sh scripts/
@@ -87,7 +92,7 @@ SH
 set -eu
 [ "$DOCKER_CONTEXT" = remote ] || exit 90
 case "$*" in
-    'context inspect '*) echo ssh://fixture; echo endpoint >> operations ;;
+    'info') ;;
     'container ls --all --filter label=io.github.overvenus.corplink-headless.managed=true '*) echo 'owned old-name' ;;
     'container inspect --format {{.State.Running}} owned') echo true ;;
     'stop owned'|'rm owned'|'image rm --no-prune old:local') echo "$*" >> operations ;;
@@ -104,9 +109,9 @@ SH
     chmod +x brew docker osascript
     env -i HOME="$test_dir" PATH="$test_dir:$PATH" DOCKER_CONTEXT=remote \
         cleanup_log="$cleanup_log" apple_running=0 make uninstall > result 2> commands
-    grep -Fq 'Skipping Docker cleanup' commands
     grep -Fq 'selected Docker engine is different' result
     grep -Fxq '  docker container rm unrelated' result
-    test "$(cat operations)" = "$(printf '%s\n' endpoint 'stop owned' 'rm owned' \
+    test "$(cat operations)" = "$(printf '%s\n' 'stop owned' 'rm owned' \
+        'image rm --no-prune old:local' 'stop owned' 'rm owned' \
         'image rm --no-prune old:local' 'brew list --cask docker-desktop')"
 )
