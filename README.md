@@ -425,17 +425,26 @@ grants `NET_ADMIN` so Feilian can create its TUN interface and routes. The
 The initial resolver is only the input to the container's normal DNS client.
 Before the other services start, physical-interface DNS is redirected to the
 internal DoT proxy, so it does not leave the container as plaintext.
-After Feilian creates `utun` and installs its explicit `223.5.5.5` physical
-DNS route, `fixroute` waits for a non-empty, stable snapshot of Feilian's
-`utun` routes across two polling intervals before changing only the container's
-default route to that interface. It also verifies that both the route table and
-the kernel's selected path for `223.5.5.5` still use the physical interface.
-The configured DoT endpoints and Feilian's IPv4 `ProtectedRoute` entries stay
-on the physical interface, so the VPN control channel cannot be routed back
-into its own tunnel. This prevents the default route switch from racing
-Feilian's VPN route setup. Feilian's more-specific enterprise routes remain
-unchanged. When `utun` or the physical DNS route disappears, it restores the
-physical default route.
+Once `utun` has an IPv4 address, `fixroute` waits for at least one explicit
+IPv4 route on that interface and a stable set of routes across two polling
+intervals. It ignores the default route and automatic kernel routes. This is
+a startup heuristic, not confirmation that every enterprise route is present.
+Every 10 seconds it checks the interface index and IPv4 prefixes. A change
+restarts the stability check on the physical default route. With an unchanged
+interface and a healthy DNS path, ordinary route updates after initialization
+do not restart the wait.
+
+Before switching the container default to `utun`, `fixroute` checks that both
+the route table and the selected path for `223.5.5.5` use the physical interface.
+It maintains this DNS bypass itself, independently of VPN initialization.
+If the interface or DNS path check fails, it restores the physical default.
+
+Both DoT endpoints and the IPv4 entries in `vpn.conf`'s `ProtectedRoute` array
+use the physical interface. `fixroute` reads that array with `jq` and reserves
+route protocol 242 for exceptions it installs. It removes obsolete tagged
+routes only after reading a valid list, preserving existing physical routes
+managed by other services.
+
 Feilian uses `127.0.0.1:31080` and `127.0.0.1:31443` for browser quick login
 inside the container. These ports stay inside the VM.
 
