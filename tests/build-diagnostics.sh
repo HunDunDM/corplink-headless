@@ -10,8 +10,8 @@ cat > "$test_dir/docker" <<'SH'
 set -eu
 case "$1 ${2:-}" in
     'build --build-arg')
-        echo 'ERROR: BuildKit is enabled but the buildx component is missing or broken.' >&2
-        exit 1 ;;
+        echo "${BUILD_MESSAGE:-ERROR: BuildKit is enabled but the buildx component is missing or broken.}" >&2
+        exit "${BUILD_STATUS:-1}" ;;
     'buildx version')
         [ "${BUILDX_AVAILABLE:-0}" = 1 ] || exit 1
         echo 'github.com/docker/buildx v0.20.0' ;;
@@ -24,11 +24,22 @@ chmod +x "$test_dir/docker"
 
 build_diagnostic() {
     ENGINE_INFO="$1" DOCKER_CONTEXT_NAME="$2" BUILDX_AVAILABLE="${3:-0}" PATH="$test_dir:$PATH" \
-        build_goproxy=direct configured_image=corplink-headless:local \
+        build_goproxy=direct TMPDIR="$test_dir" \
         sh "$repo_root/scripts/managed-resources.sh" build docker corplink \
         io.github.overvenus.corplink-headless.managed=true corplink-headless:local \
         >"$test_dir/result" 2>"$test_dir/errors"
 }
+
+# Always replay stderr once, preserve the build status and clean up the log.
+for expected in 0 23; do
+    status=0
+    BUILD_STATUS=$expected BUILD_MESSAGE='compiler output' build_diagnostic Linux default || status=$?
+    test "$status" = "$expected"
+    test "$(grep -Fxc 'compiler output' "$test_dir/errors")" = 1
+    if grep -Eq 'run: docker (buildx|context|info)' "$test_dir/errors"; then exit 1; fi
+    set -- "$test_dir"/corplink-docker-build.*
+    test ! -e "$1"
+done
 
 if build_diagnostic 'Kiri|1.0' kiri; then exit 1; fi
 grep -Fq 'no usable Buildx plugin' "$test_dir/errors"

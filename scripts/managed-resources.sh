@@ -96,17 +96,14 @@ case "$runtime" in
 esac
 
 docker_build_suggestion() {
-    build_log=$1
-    buildx_available=$2
-    engine_info=$3
-    context_name=$4
-    if ! grep -Eiq 'buildx|buildkit|legacy builder' "$build_log"; then
+    if ! grep -Eiq 'buildx|buildkit|legacy builder' "$1"; then
         return 0
     fi
-
+    engine_info=$(run_runtime docker info --format '{{.OperatingSystem}}|{{.ServerVersion}}' 2>/dev/null || true)
+    context_name=$(run_runtime docker context show 2>/dev/null || printf '%s' unknown)
     engine_text=$(printf '%s %s' "$engine_info" "$context_name" | tr '[:upper:]' '[:lower:]')
     echo "Docker build failed on context $context_name (${engine_info:-unknown engine})." >&2
-    if [ "$buildx_available" = true ]; then
+    if run_runtime docker buildx version >/dev/null 2>&1; then
         echo 'The local Docker CLI has Buildx, so this may be a Docker server BuildKit compatibility issue.' >&2
         echo 'Check the selected Docker context and the server version, then retry make build.' >&2
         return 0
@@ -134,32 +131,23 @@ docker_build_suggestion() {
     esac
 }
 
-docker_build() {
-    build_log=$(mktemp "${TMPDIR:-/tmp}/corplink-docker-build.XXXXXX")
-    if run_runtime docker build "$@" 2>"$build_log"; then
-        cat "$build_log" >&2
-        rm -f "$build_log"
-        return 0
-    else
-        build_status=$?
-    fi
+docker_build() (
+    build_log=$(mktemp "${TMPDIR:-/tmp}/corplink-docker-build.XXXXXX") || exit 1
+    trap 'rm -f "$build_log"' EXIT
+    build_status=0
+    run_runtime docker build "$@" 2>"$build_log" || build_status=$?
     cat "$build_log" >&2
-    if run_runtime docker buildx version >/dev/null 2>&1; then
-        buildx_available=true
-    else
-        buildx_available=false
+    if [ "$build_status" -ne 0 ]; then
+        docker_build_suggestion "$build_log"
     fi
-    engine_info=$(run_runtime docker info --format '{{.OperatingSystem}}|{{.ServerVersion}}' 2>/dev/null || true)
-    context_name=$(run_runtime docker context show 2>/dev/null || printf '%s' unknown)
-    docker_build_suggestion "$build_log" "$buildx_available" "$engine_info" "$context_name"
-    rm -f "$build_log"
-    return "$build_status"
-}
+    exit "$build_status"
+)
 
 build_image() {
+    set -- --build-arg "GOPROXY=$build_goproxy" --label "$managed_label" -t "$configured_image" .
     case "$runtime" in
-        docker) docker_build --build-arg GOPROXY="$build_goproxy" --label "$managed_label" -t "$configured_image" . ;;
-        container) run_runtime container build --arch arm64 --build-arg GOPROXY="$build_goproxy" --label "$managed_label" -t "$configured_image" . ;;
+        docker) docker_build "$@" ;;
+        container) run_runtime container build --arch arm64 "$@" ;;
     esac
 }
 

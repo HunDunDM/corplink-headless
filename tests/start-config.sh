@@ -3,12 +3,13 @@ set -eu
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 python3 - "$repo_root" <<'PY'
-import errno
 import os
 import pty
+import select
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -21,29 +22,25 @@ def run_interactive(root, env, args, answers, *, succeeds=True):
         with subprocess.Popen(
             ["make", *args], cwd=root, env=env, stdin=slave, stdout=slave, stderr=slave,
         ) as process:
-            os.close(slave)
+            # Keep the slave open until all output is read. macOS can discard
+            # unread bytes on last close, and a full PTY can block Make.
+            deadline = time.monotonic() + 15
             os.write(master, answers)
-            try:
-                status = process.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                raise
-
-        output = b""
-        while True:
-            try:
-                chunk = os.read(master, 4096)
-            except OSError as error:
-                if error.errno != errno.EIO:
-                    raise
-                break
-            if not chunk:
-                break
-            output += chunk
+            output = bytearray()
+            while True:
+                status = process.poll()
+                if select.select([master], [], [], 0.05 if status is None else 0)[0]:
+                    output.extend(os.read(master, 4096))
+                elif status is not None:
+                    break
+                if time.monotonic() >= deadline:
+                    process.kill()
+                    raise subprocess.TimeoutExpired(process.args, 15)
         output = output.decode()
         assert (status == 0) == succeeds, output
         return output
     finally:
+        os.close(slave)
         os.close(master)
 
 
@@ -146,6 +143,17 @@ with TemporaryDirectory() as directory:
     output = run_interactive(root, env, ["config"], b"email\n")
     assert "VPN verification method" in output and "MFA_METHOD=email" in config.read_text().splitlines()
 
+    # A malformed method must not silently fall back to the legacy OTP default.
+    invalid_mfa = saved.replace("MFA_METHOD=mobile", "MFA_METHOD=unknown")
+    config.write_text(invalid_mfa)
+    result = subprocess.run(["make", "install"], cwd=root, env=env, stdin=subprocess.DEVNULL,
+                            capture_output=True, timeout=15)
+    assert result.returncode != 0 and b"Invalid MFA_METHOD in config.env" in result.stderr
+    assert config.read_text() == invalid_mfa
+    run_interactive(root, env, ["start"], b"push\n")
+    assert "MFA_METHOD=push" in config.read_text().splitlines()
+    assert "MFA_METHOD=push" in (root / "docker-run").read_text().splitlines()
+
     config.write_text(
         "COMPANY_CODE=fixture-company\nRUNTIME=broken\nPROXY_PORT=0\n"
         "GOPROXY=direct\n# keep this comment\nDEVICE_HOSTNAME=stock\nCONTAINER_NAME=local-proxy\n"
@@ -228,8 +236,9 @@ with TemporaryDirectory() as directory:
     label = "io.github.overvenus.corplink-headless.managed=true"
     output = run_interactive(root, env, ["build"], b"")
     args = (root / "docker-build").read_text().splitlines()
-    assert args.count("--label") == 1 and args[args.index("--label") + 1] == label
-    assert "GOPROXY=https://proxy.example.org/@team|file:///cache,direct" in args
+    build_args = ["--build-arg", "GOPROXY=https://proxy.example.org/@team|file:///cache,direct",
+                  "--label", label, "-t", "custom:v2", "."]
+    assert args == ["build", *build_args]
     assert "GOPROXY=<redacted>" in output and "proxy.example.org" not in output
 
     # An older image may reject -wait-for-vpn. Propagate that failure without
@@ -252,7 +261,8 @@ with TemporaryDirectory() as directory:
         '"system status"|"list --all --quiet") ;;\n'
         '"image inspect custom:v2") exit 1;;\n'
         '"list --quiet") echo buildkit;;\n'
-        '"build --arch arm64 "*|"builder stop"|"create "*|"exec -it ubuntu.corplink-headless "*) '
+        '"build --arch arm64 "*) printf "%s\\n" "$@" > apple-build; echo build >> apple-actions;;\n'
+        '"builder stop"|"create "*|"exec -it ubuntu.corplink-headless "*) '
         'echo "$1" >> apple-actions;;\n'
         '*) exit 90;;\nesac\n'
     )
@@ -261,6 +271,7 @@ with TemporaryDirectory() as directory:
         '#!/bin/sh\necho "$1" >> apple-actions\n'
     )
     output = run_interactive(root, env, ["start", "RUNTIME=container", "MFA_METHOD=push"], b"")
+    assert (root / "apple-build").read_text().splitlines() == ["build", "--arch", "arm64", *build_args]
     assert "-e MFA_METHOD=push" in output
     assert (root / "apple-actions").read_text().splitlines() == [
         "build", "builder", "create", "proxy-enable", "exec",

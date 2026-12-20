@@ -34,7 +34,13 @@ valid_mfa_method() {
     esac
 }
 
-valid_goproxy() {
+check_mfa_method() {
+    valid_mfa_method "$1" && return 0
+    echo "Invalid MFA_METHOD${2:-}. Choose otp, mobile, email or push." >&2
+    return 1
+}
+
+check_goproxy() {
     # Build arguments are visible to the builder. Reject URL userinfo in
     # every proxy, while allowing @ in a path or query.
     printf '%s\n' "$1" | awk '
@@ -47,7 +53,9 @@ valid_goproxy() {
             }
         }
         END { if (NR != 1 || n == 0) exit 1 }
-    '
+    ' && return 0
+    echo "Invalid GOPROXY${2:-}. Use proxy URLs without credentials, direct or off." >&2
+    return 1
 }
 
 valid_bind() {
@@ -106,12 +114,16 @@ check_optional() {
 config_fields() {
     awk -v mode="$1" -v code="$company_code" -v port="$proxy_port" \
         -v runtime="$runtime" -v proxy="$goproxy" -v mfa="$mfa_method" '
+        function guided(key, value) {
+            keys[++count] = key
+            values[key] = value
+        }
         BEGIN {
-            values["COMPANY_CODE"] = code
-            values["MFA_METHOD"] = mfa
-            values["PROXY_PORT"] = port
-            values["RUNTIME"] = runtime
-            values["GOPROXY"] = proxy
+            guided("COMPANY_CODE", code)
+            guided("MFA_METHOD", mfa)
+            guided("RUNTIME", runtime)
+            guided("PROXY_PORT", port)
+            guided("GOPROXY", proxy)
         }
         function invalid() {
             if (mode == "read") print "invalid"
@@ -152,11 +164,10 @@ config_fields() {
         }
         END {
             if (mode == "write") {
-                if (!seen["COMPANY_CODE"]) print "COMPANY_CODE=" code
-                if (!seen["MFA_METHOD"]) print "MFA_METHOD=" mfa
-                if (!seen["RUNTIME"]) print "RUNTIME=" runtime
-                if (!seen["PROXY_PORT"]) print "PROXY_PORT=" port
-                if (!seen["GOPROXY"]) print "GOPROXY=" proxy
+                for (i = 1; i <= count; i++) {
+                    key = keys[i]
+                    if (!seen[key]) print key "=" values[key]
+                }
             }
         }
     ' "$2"
@@ -171,7 +182,8 @@ prompt() {
 }
 
 run_configured() {
-    shift 2
+    export COMPANY_CODE="$company_code" MFA_METHOD="$mfa_method" PROXY_PORT="$proxy_port" \
+        RUNTIME="$runtime" GOPROXY="$goproxy"
     if [ "$#" -gt 0 ]; then exec "$@"; fi
     exit 0
 }
@@ -184,19 +196,13 @@ check_nonempty() {
     esac
 }
 if [ "${COMPANY_CODE+x}" ]; then check_nonempty COMPANY_CODE "$COMPANY_CODE"; fi
-if [ "${MFA_METHOD+x}" ] && ! valid_mfa_method "$MFA_METHOD"; then
-    echo 'Invalid MFA_METHOD. Choose otp, mobile, email or push.' >&2
-    exit 1
-fi
+if [ "${MFA_METHOD+x}" ]; then check_mfa_method "$MFA_METHOD"; fi
 if [ "${PROXY_PORT+x}" ] && ! valid_port "$PROXY_PORT"; then
     echo 'Invalid PROXY_PORT. Enter a port from 1 to 65535.' >&2
     exit 1
 fi
 if [ "${RUNTIME+x}" ]; then check_nonempty RUNTIME "$RUNTIME"; fi
-if [ "${GOPROXY+x}" ] && ! valid_goproxy "$GOPROXY"; then
-    echo 'Invalid GOPROXY. Use proxy URLs without credentials, direct or off.' >&2
-    exit 1
-fi
+if [ "${GOPROXY+x}" ]; then check_goproxy "$GOPROXY"; fi
 if [ "${PROXY_BIND+x}" ]; then check_optional PROXY_BIND "$PROXY_BIND"; fi
 if [ "${IMAGE+x}" ]; then check_optional IMAGE "$IMAGE"; fi
 if [ "${CONTAINER_NAME+x}" ]; then check_optional CONTAINER_NAME "$CONTAINER_NAME"; fi
@@ -208,7 +214,10 @@ proxy_port=''
 runtime=''
 goproxy=''
 runtime_override=''
-if [ "$2" = 'command line' ]; then
+config_mode=$1
+runtime_origin=$2
+shift 2
+if [ "$runtime_origin" = 'command line' ]; then
     runtime_override=${RUNTIME:-}
     if ! valid_runtime "$runtime_override"; then
         echo 'Choose a supported RUNTIME in make config or on the command line.' >&2
@@ -241,28 +250,25 @@ EOF
 elif [ -e "$config_file" ] || [ -L "$config_file" ]; then
     echo 'config.env must be a regular file.' >&2
     exit 1
-elif [ "$1" = build ] && [ "$interactive" = false ]; then
-    # CI can build a fresh checkout with Make variable overrides.
-    run_configured "$@"
+elif [ "$config_mode" = build ] && [ "$interactive" = false ]; then
+    # CI builds without config.env must keep Make defaults and overrides.
+    exec "$@"
+    exit 0
 fi
 
-if [ -n "$goproxy" ] && ! valid_goproxy "$goproxy"; then
-    echo 'Invalid GOPROXY in config.env. Use proxy URLs without credentials, direct or off.' >&2
-    goproxy=''
+if [ -n "$goproxy" ]; then
+    check_goproxy "$goproxy" ' in config.env' || goproxy=''
 fi
-if [ -n "$mfa_method" ] && ! valid_mfa_method "$mfa_method"; then
-    echo 'Invalid MFA_METHOD in config.env. Choose otp, mobile, email or push.' >&2
+if [ -n "$mfa_method" ]; then
+    check_mfa_method "$mfa_method" ' in config.env' || syntax_valid=false
 fi
 if [ "$syntax_valid" = true ] && valid_company_code "$company_code" &&
     valid_port "$proxy_port" && valid_runtime "$runtime" && [ -n "$goproxy" ]; then
     # Older configs use OTP until an interactive make config fills in the setting.
-    if [ -z "$mfa_method" ] && { [ "$#" -gt 2 ] || [ "$interactive" = false ]; }; then
+    if [ -z "$mfa_method" ] && { [ "$#" -gt 0 ] || [ "$interactive" = false ]; }; then
         mfa_method=otp
     fi
-    if valid_mfa_method "$mfa_method"; then
-        export COMPANY_CODE="$company_code" MFA_METHOD="$mfa_method" PROXY_PORT="$proxy_port" RUNTIME="$runtime" GOPROXY="$goproxy"
-        run_configured "$@"
-    fi
+    if [ -n "$mfa_method" ]; then run_configured "$@"; fi
 fi
 if [ "$interactive" = false ]; then
     echo 'Configuration is missing or invalid. Run make config in an interactive terminal.' >&2
@@ -333,5 +339,4 @@ else
     exit 1
 fi
 echo 'Saved config.env.'
-export COMPANY_CODE="$company_code" MFA_METHOD="$mfa_method" PROXY_PORT="$proxy_port" RUNTIME="$runtime" GOPROXY="$goproxy"
 run_configured "$@"
