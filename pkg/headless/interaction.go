@@ -7,7 +7,6 @@ import "context"
 type Interaction interface {
 	Notify(message string)
 	RequireTerminal() error
-	Choose(context.Context, string) (string, error)
 	ReadCode(context.Context, string) (string, error)
 	Connected()
 }

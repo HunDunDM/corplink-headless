@@ -5,13 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/overvenus/corplink-headless/pkg/proto"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 const (
@@ -113,6 +112,14 @@ func completeMFA(ctx context.Context, cli State) (err error) {
 	if err := ui.RequireTerminal(); err != nil {
 		return err
 	}
+	method, ok := os.LookupEnv("MFA_METHOD")
+	if !ok {
+		method = "otp"
+	}
+	supported := []string{"otp", "mobile", "email", "push"}
+	if !slices.Contains(supported, method) {
+		return errors.New("invalid MFA_METHOD. Choose otp, mobile, email or push")
+	}
 	ui.Notify("VPN requires two-step verification.")
 	ctx, cancel := context.WithTimeout(ctx, mfaTimeout)
 	defer cancel()
@@ -137,46 +144,22 @@ func completeMFA(ctx context.Context, cli State) (err error) {
 		types = []string{methods.VPNType}
 	}
 	var available []string
-	for _, method := range types {
-		method = strings.ToLower(strings.TrimSpace(method))
-		if slices.Contains([]string{"otp", "email", "mobile", "push"}, method) && !slices.Contains(available, method) {
-			available = append(available, method)
+	for _, offered := range types {
+		offered = strings.ToLower(strings.TrimSpace(offered))
+		if slices.Contains(supported, offered) && !slices.Contains(available, offered) {
+			available = append(available, offered)
 		}
 	}
 	if len(available) == 0 {
 		return errors.New("the server offered no supported VPN verification method")
 	}
-
-	for {
-		method := available[0]
-		if len(available) > 1 {
-			instruction := fmt.Sprintf("Verification method [%s] (Enter for %s): ", strings.Join(available, "/"), method)
-			prompt := instruction
-			for {
-				choice, err := ui.Choose(ctx, prompt)
-				if err != nil {
-					return err
-				}
-				if choice == "" {
-					break
-				}
-				if choice = strings.ToLower(choice); slices.Contains(available, choice) {
-					method = choice
-					break
-				}
-				prompt = "Choose an available method. " + instruction
-			}
-		}
-		if method != "push" {
-			return verifyCode(ctx, cli, ui, method)
-		}
-		err := confirmPush(ctx, cli, ui)
-		if status.Code(err) != codes.Unimplemented || len(available) == 1 {
-			return err
-		}
-		available = slices.DeleteFunc(available, func(method string) bool { return method == "push" })
-		ui.Notify("Push is unavailable. Continue with a verification code.")
+	if !slices.Contains(available, method) {
+		return fmt.Errorf("server does not offer MFA_METHOD=%s. Set MFA_METHOD in config.env to one of: %s", method, strings.Join(available, ", "))
 	}
+	if method == "push" {
+		return confirmPush(ctx, cli, ui)
+	}
+	return verifyCode(ctx, cli, ui, method)
 }
 
 func verifyCode(ctx context.Context, cli State, ui Interaction, method string) error {

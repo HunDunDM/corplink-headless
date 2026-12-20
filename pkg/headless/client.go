@@ -190,8 +190,8 @@ type Step interface {
 	Execute(context.Context, State) error
 }
 
-func waitForPoll(ctx context.Context) error {
-	timer := time.NewTimer(time.Second)
+func waitForPoll(ctx context.Context, interval time.Duration) error {
+	timer := time.NewTimer(interval)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():

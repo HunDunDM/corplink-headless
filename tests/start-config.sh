@@ -76,7 +76,7 @@ with TemporaryDirectory() as directory:
 
     env = os.environ.copy()
     for variable in ("MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES", "CORPLINK_CONFIGURED",
-                     "COMPANY_CODE", "RUNTIME", "GOPROXY", "PROXY_PORT",
+                     "COMPANY_CODE", "MFA_METHOD", "RUNTIME", "GOPROXY", "PROXY_PORT",
                      "IMAGE", "CONTAINER_NAME", "DEVICE_HOSTNAME", "PROXY_BIND"):
         env.pop(variable, None)
     env["PATH"] = f"{root}{os.pathsep}{env['PATH']}"
@@ -108,13 +108,15 @@ with TemporaryDirectory() as directory:
             assert b"secret" not in result.stdout + result.stderr
             assert not (root / "docker-build").exists()
 
-    output = run_interactive(root, env, ["install"], b"example\nfixture-company\n65536\n\nbogus\ndocker\n2\n")
+    output = run_interactive(root, env, ["install"], b"example\nfixture-company\n65536\n\nbogus\ndocker\n2\nbad\nmobile\n")
+    assert "VPN verification method" in output and "Choose otp, mobile, email or push" in output
     assert "auto (Apple container)" in output
     assert "from 1 to 65535" in output and "Choose a runtime" in output
     assert (root / "installed").read_text().splitlines() == [
         "docker", "fixture-company", "8888", "https://goproxy.cn,direct",
     ]
     saved = config.read_text()
+    assert "MFA_METHOD=mobile" in saved.splitlines()
     assert {
         "# IMAGE=corplink-headless:local", "# CONTAINER_NAME=corplink-headless",
         "# DEVICE_HOSTNAME=ubuntu", "# PROXY_BIND=127.0.0.1",
@@ -131,6 +133,16 @@ with TemporaryDirectory() as directory:
     output = run_interactive(root, dict(env, MISSING_IMAGE="1"), ["start"], b"\n")
     assert (root / "docker-build").exists() and output.count("-wait-for-vpn") == 1
     assert (root / "started-company").read_text() == "fixture-company\n"
+    assert "MFA_METHOD=mobile" in (root / "docker-run").read_text().splitlines()
+
+    # Older files use OTP without prompting on start. Explicit setup can save a choice.
+    legacy = saved.replace("MFA_METHOD=mobile\n", "")
+    config.write_text(legacy)
+    run_interactive(root, env, ["start"], b"")
+    assert "MFA_METHOD=otp" in (root / "docker-run").read_text().splitlines()
+    assert config.read_text() == legacy
+    output = run_interactive(root, env, ["config"], b"email\n")
+    assert "VPN verification method" in output and "MFA_METHOD=email" in config.read_text().splitlines()
 
     config.write_text(
         "COMPANY_CODE=fixture-company\nRUNTIME=broken\nPROXY_PORT=0\n"
@@ -143,17 +155,17 @@ with TemporaryDirectory() as directory:
     run_interactive(root, env, ["config"], b"9000\n\x04", succeeds=False)
     assert config.read_text() == invalid
 
-    run_interactive(root, env, ["install"], b"9000\n\n")
+    run_interactive(root, env, ["install"], b"9000\n\n\n")
     assert (root / "installed").read_text().splitlines() == [
         "container", "fixture-company", "9000", "direct",
     ]
     repaired = config.read_text().splitlines()
-    assert "RUNTIME=auto" in repaired
+    assert "RUNTIME=auto" in repaired and "MFA_METHOD=otp" in repaired
     assert {"# keep this comment", "DEVICE_HOSTNAME=stock", "CONTAINER_NAME=local-proxy"} <= set(repaired)
 
     config.unlink()
     output = run_interactive(
-        root, dict(env, TEST_PLATFORM="Linux"), ["install"], b"fixture-company\n\ncontainer\n\n\n",
+        root, dict(env, TEST_PLATFORM="Linux"), ["install"], b"fixture-company\n\ncontainer\n\n\n\n",
     )
     assert "Runtime: auto (Docker), docker [auto]" in output
     assert "Choose a runtime" in output
@@ -164,16 +176,18 @@ with TemporaryDirectory() as directory:
 
     config.unlink()
     output = run_interactive(
-        root, env, ["start", "RUNTIME=docker"], b"override-company\n\n\n\n",
+        root, env, ["start", "RUNTIME=docker"], b"override-company\n\n\n\n\n",
     )
     assert "run: docker exec" in output
     assert "RUNTIME=auto" in config.read_text().splitlines()
     assert (root / "started-company").read_text() == "override-company\n"
+    assert "MFA_METHOD=otp" in config.read_text().splitlines()
+    assert "MFA_METHOD=otp" in (root / "docker-run").read_text().splitlines()
 
     saved = config.read_text()
     # Reject bad overrides before restart has a chance to stop the proxy.
     (root / "scripts/local-resources.sh").write_text('#!/bin/sh\ntouch runtime-called\n')
-    for setting in ("PROXY_PORT=0", "PROXY_PORT=65536", "PROXY_PORT=1a", "GOPROXY=broken",
+    for setting in ("PROXY_PORT=0", "PROXY_PORT=65536", "PROXY_PORT=1a", "MFA_METHOD=bogus", "GOPROXY=broken",
                     "GOPROXY=https://first.example.org|https://user:secret@second.example.org"):
         key, value = setting.split("=", 1)
         for overrides, args in ((dict(env, **{key: value}), []), (env, [setting])):
@@ -188,7 +202,7 @@ with TemporaryDirectory() as directory:
     assert "GOPROXY=https://goproxy.cn,direct" in config.read_text()
     config.write_text(saved)
     shutil.copyfile(repo / "scripts/local-resources.sh", root / "scripts/local-resources.sh")
-    for key in ("COMPANY_CODE", "RUNTIME", "PROXY_PORT", "GOPROXY", "IMAGE",
+    for key in ("COMPANY_CODE", "MFA_METHOD", "RUNTIME", "PROXY_PORT", "GOPROXY", "IMAGE",
                 "DEVICE_HOSTNAME", "CONTAINER_NAME", "PROXY_BIND"):
         config.write_text(saved + f"\n{key}=   # intentionally empty\n")
         run_interactive(root, env, ["install"], b"", succeeds=False)
@@ -244,7 +258,8 @@ with TemporaryDirectory() as directory:
     (root / "scripts/apple-launch-agent.sh").write_text(
         '#!/bin/sh\necho "$1" >> apple-actions\n'
     )
-    output = run_interactive(root, env, ["start", "RUNTIME=container"], b"")
+    output = run_interactive(root, env, ["start", "RUNTIME=container", "MFA_METHOD=push"], b"")
+    assert "-e MFA_METHOD=push" in output
     assert (root / "apple-actions").read_text().splitlines() == [
         "build", "builder", "create", "proxy-enable", "exec",
     ]

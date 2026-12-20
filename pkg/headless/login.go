@@ -106,9 +106,9 @@ func (s *loginState) setCompanyInfo(ctx context.Context, cli State, matchResp *M
 }
 
 func (s *loginState) probeLogin(ctx context.Context, cli State) (bool, error) {
-	resp, err := cli.GetVpnList(ctx, &proto.EmptyRequest{})
+	resp, err := getVPNList(ctx, cli)
 	if err != nil {
-		return false, fmt.Errorf("failed to probeLogin: %w", rpcFailure{err})
+		return false, fmt.Errorf("failed to probeLogin: %w", err)
 	}
 	return resp.Code == 0, nil
 }
@@ -195,7 +195,10 @@ type CheckLoginTokenResponse struct {
 }
 
 func (s *loginState) checkLoginToken(ctx context.Context, cli State, token string) (string, error) {
-	url, err := cli.Url("/api/login/token/check", map[string]string{"token": token})
+	url, err := cli.Url("/api/login/token/check", map[string]string{
+		"token":       token,
+		"login_scene": "feilian",
+	})
 	if err != nil {
 		return "", fmt.Errorf("failed to get checkLoginToken url: %w", err)
 	}
@@ -206,18 +209,32 @@ func (s *loginState) checkLoginToken(ctx context.Context, cli State, token strin
 	if err != nil {
 		return "", fmt.Errorf("verifyLoginToken failed: %w", rpcFailure{err})
 	}
-	if resp.Code != 0 {
+	// Only the QR check may report 1005 while waiting for the phone.
+	// The service can return it in either the RPC envelope or the JSON body.
+	const scanPending = 1005
+	if resp.Code != 0 && resp.Code != scanPending {
 		return "", fmt.Errorf("verifyLoginToken rejected (%d)", resp.Code)
+	}
+	if resp.Code == scanPending && resp.Data == "" {
+		return "pending", nil
 	}
 	verify := &CheckLoginTokenResponse{}
 	if err := json.Unmarshal([]byte(resp.Data), verify); err != nil {
 		return "", errors.New("invalid login status response")
 	}
-	if verify.Code != 0 {
-		return "", fmt.Errorf("verifyLoginToken rejected (%d)", verify.Code)
-	}
 	if verify.Action == "alert" {
 		return "", errors.New("sign-in rejected by the server")
+	}
+	if verify.Code != 0 && verify.Code != scanPending {
+		return "", fmt.Errorf("verifyLoginToken rejected (%d)", verify.Code)
+	}
+	if resp.Code == scanPending || verify.Code == scanPending {
+		switch verify.Data.Result {
+		case "alert", "rejected", "cancelled", "expired":
+			return verify.Data.Result, nil
+		default:
+			return "pending", nil
+		}
 	}
 	return verify.Data.Result, nil
 }
@@ -275,7 +292,7 @@ func (s *loginState) waitForScan(ctx context.Context, cli State, token string) e
 				}
 			}
 		}
-		if err := waitForPoll(scanCtx); err != nil {
+		if err := waitForPoll(scanCtx, 2*time.Second); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
