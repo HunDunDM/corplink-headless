@@ -12,8 +12,6 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-type connectState struct{}
-
 const (
 	// Feilian can report that its VPN probe has not completed yet immediately
 	// after login. The service needs a little time to populate the list before
@@ -34,10 +32,6 @@ var vpnListRetryDelays = [...]time.Duration{
 	5 * time.Second,
 	10 * time.Second,
 	10 * time.Second,
-}
-
-func Connect() Step {
-	return &connectState{}
 }
 
 // Feilian can accept RPCs before it finishes restoring a saved session.
@@ -67,7 +61,7 @@ func getVPNList(ctx context.Context, cli State) (*proto.VpnListResponse, error) 
 	}
 }
 
-func (s *connectState) connectVPN(ctx context.Context, cli State) error {
+func connectVPN(ctx context.Context, cli State) error {
 	resp, err := cli.ConnectVpn(ctx, &proto.ConnectVpnRequest{
 		Server: int32(cli.GetVPNServerID()), // -1 means auto
 		Mode:   cli.GetVPNMode(),
@@ -81,11 +75,11 @@ func (s *connectState) connectVPN(ctx context.Context, cli State) error {
 	return nil
 }
 
-func (s *connectState) connectVPNWithRetry(ctx context.Context, cli State) error {
+func connectVPNWithRetry(ctx context.Context, cli State) error {
 	const maxMFARounds = 2
 	mfaRounds := 0
 	for retry := 0; ; {
-		err := s.connectVPN(ctx, cli)
+		err := connectVPN(ctx, cli)
 		if err == nil {
 			return nil
 		}
@@ -139,7 +133,7 @@ func vpnStatus(ctx context.Context, cli State) (proto.VpnStatus, error) {
 	return data.GetStatus(), nil
 }
 
-func (s *connectState) Execute(ctx context.Context, cli State) error {
+func connect(ctx context.Context, cli State) error {
 	resp, err := getVPNList(ctx, cli)
 	if err != nil {
 		return fmt.Errorf("failed to list VPNs: %w", err)
@@ -147,7 +141,7 @@ func (s *connectState) Execute(ctx context.Context, cli State) error {
 	if resp.GetCode() != 0 {
 		return fmt.Errorf("GetVpnList %w", vpnRejection(resp.GetCode()))
 	}
-	if err := s.connectVPNWithRetry(ctx, cli); err != nil {
+	if err := connectVPNWithRetry(ctx, cli); err != nil {
 		return err
 	}
 

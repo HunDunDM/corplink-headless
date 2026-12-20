@@ -179,7 +179,7 @@ func TestBackgroundStartWithSavedLogin(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(WithInteraction(t.Context(), &startSession{}))
 		defer cancel()
-		stub := &savedLoginStub{}
+		stub := &vpnListStub{}
 		stub.status = func(ctx context.Context, check int) (*proto.VpnStatusResponse, error) {
 			md, _ := metadata.FromOutgoingContext(ctx)
 			if tokens := md.Get("corplink-token"); len(tokens) != 1 || tokens[0] != "fixture" {
@@ -196,6 +196,9 @@ func TestBackgroundStartWithSavedLogin(t *testing.T) {
 		go func() { done <- client.Run(ctx) }()
 		time.Sleep(11 * time.Second)
 		synctest.Wait()
+		if stub.calls != 3 {
+			t.Fatalf("expected a VPN list request for login, connection and reconnection, got %d", stub.calls)
+		}
 		if stub.checked != 3 || stub.matches != 1 || stub.connects != 2 {
 			t.Fatalf("checks=%d matches=%d connects=%d", stub.checked, stub.matches, stub.connects)
 		}

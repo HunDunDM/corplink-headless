@@ -58,7 +58,7 @@ func recoverVPN(ctx context.Context, cli State) error {
 			}
 		}
 
-		err := Connect().Execute(ctx, cli)
+		err := connect(ctx, cli)
 		if err == nil {
 			log.Print("VPN recovery succeeded")
 			return nil

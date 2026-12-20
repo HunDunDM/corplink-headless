@@ -15,86 +15,61 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-type loginState struct{}
-
-func Login() Step {
-	return &loginState{}
-}
-
-//	{
-//	    "code": 0,
-//	    "action": "",
-//	    "message": "",
-//	    "data": {
-//	        "name": "xxx",
-//	        "zh_name": "xxx",
-//	        "en_name": "xxx",
-//	        "domain": "https://feilian.xxx.cn:3930",
-//	        "enable_self_signed": false,
-//	        "self_signed_cert": "",
-//	        "enable_public_key": false,
-//	        "public_key": "",
-//	        "enable_spa": false,
-//	        "spa_port": "",
-//	        "enable_backup_domain": false,
-//	        "backup_domain": ""
-//	    }
-//	}
-type MatchResponse struct {
-	Code    int    `json:"code"`
-	Action  string `json:"action"`
-	Message string `json:"message"`
-	Data    struct {
-		Name               string `json:"name"`
-		ZhName             string `json:"zh_name"`
-		EnName             string `json:"en_name"`
-		Domain             string `json:"domain"`
-		EnableSelfSigned   bool   `json:"enable_self_signed"`
-		SelfSignedCert     string `json:"self_signed_cert"`
-		EnablePublicKey    bool   `json:"enable_public_key"`
-		PublicKey          string `json:"public_key"`
-		EnableSpa          bool   `json:"enable_spa"`
-		SpaPort            string `json:"spa_port"`
-		EnableBackupDomain bool   `json:"enable_backup_domain"`
-		BackupDomain       string `json:"backup_domain"`
-	} `json:"data"`
-}
-
-func (s *loginState) matchCode(ctx context.Context, cli State) (*MatchResponse, error) {
-	data, err := json.Marshal(map[string]string{"code": cli.GetCompanyCode()})
+// Company matching and token creation require success in both response layers.
+func loginData[T any](ctx context.Context, cli State, operation string, req *proto.HttpRequest, opts ...grpc.CallOption) (*T, error) {
+	resp, err := callHTTP(ctx, cli, operation, req, opts...)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := cli.Http(ctx, &proto.HttpRequest{
+	if resp.Code != 0 {
+		return nil, fmt.Errorf("%s rejected (%d)", operation, resp.Code)
+	}
+	var body struct {
+		Code int `json:"code"`
+		Data T   `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(resp.Data), &body); err != nil {
+		return nil, fmt.Errorf("invalid %s response", operation)
+	}
+	if body.Code != 0 {
+		return nil, fmt.Errorf("%s rejected (%d)", operation, body.Code)
+	}
+	return &body.Data, nil
+}
+
+type companyInfo struct {
+	Name             string `json:"name"`
+	Domain           string `json:"domain"`
+	EnableSelfSigned bool   `json:"enable_self_signed"`
+	SelfSignedCert   string `json:"self_signed_cert"`
+	EnablePublicKey  bool   `json:"enable_public_key"`
+	PublicKey        string `json:"public_key"`
+}
+
+func setupCompany(ctx context.Context, cli State) error {
+	data, err := json.Marshal(map[string]string{"code": cli.GetCompanyCode()})
+	if err != nil {
+		return err
+	}
+	match, err := loginData[companyInfo](ctx, cli, "match", &proto.HttpRequest{
 		Method: "POST",
 		Url:    "https://corplink.volcengine.cn/api/match?language=en",
 		Data:   string(data),
 	}, grpc.WaitForReady(true))
 	if err != nil {
-		return nil, fmt.Errorf("match failed: %w", rpcFailure{err})
+		return err
 	}
-	if resp.Code != 0 {
-		return nil, fmt.Errorf("match rejected (%d)", resp.Code)
+	if err := cli.SetCompanyDomain(match.Domain); err != nil {
+		return err
 	}
-	match := &MatchResponse{}
-	if err := json.Unmarshal([]byte(resp.Data), match); err != nil {
-		return nil, errors.New("invalid company match response")
-	}
-	if match.Code != 0 {
-		return nil, fmt.Errorf("match rejected (%d)", match.Code)
-	}
-	return match, nil
-}
-
-func (s *loginState) setCompanyInfo(ctx context.Context, cli State, matchResp *MatchResponse) error {
 	resp, err := cli.SetCompanyInfo(ctx, &proto.CompanyInfoRequest{
 		Code:             cli.GetCompanyCode(),
-		Name:             matchResp.Data.Name,
-		Domain:           matchResp.Data.Domain,
-		EnableSelfSigned: matchResp.Data.EnableSelfSigned,
-		SelfSignedCert:   matchResp.Data.SelfSignedCert,
-		EnablePublicKey:  matchResp.Data.EnablePublicKey,
-		PublicKey:        matchResp.Data.PublicKey,
+		Name:             match.Name,
+		Domain:           match.Domain,
+		EnableSelfSigned: match.EnableSelfSigned,
+		SelfSignedCert:   match.SelfSignedCert,
+		EnablePublicKey:  match.EnablePublicKey,
+		PublicKey:        match.PublicKey,
 	})
 	if err != nil {
 		return fmt.Errorf("setCompanyInfo failed: %w", rpcFailure{err})
@@ -105,7 +80,7 @@ func (s *loginState) setCompanyInfo(ctx context.Context, cli State, matchResp *M
 	return nil
 }
 
-func (s *loginState) probeLogin(ctx context.Context, cli State) (bool, error) {
+func probeLogin(ctx context.Context, cli State) (bool, error) {
 	resp, err := getVPNList(ctx, cli)
 	if err != nil {
 		return false, fmt.Errorf("failed to probeLogin: %w", err)
@@ -113,52 +88,25 @@ func (s *loginState) probeLogin(ctx context.Context, cli State) (bool, error) {
 	return resp.Code == 0, nil
 }
 
-//	{
-//	    "code": 0,
-//	    "action": "",
-//	    "message": "",
-//	    "data": {
-//	        "token": "AYYXXXyyyyZZZZxxxxxxUUUUUAAAAssssstcnNNN"
-//	    }
-//	}
-type LoginResponse struct {
-	Code    int    `json:"code"`
-	Action  string `json:"action"`
-	Message string `json:"message"`
-	Data    struct {
-		Token string `json:"token"`
-	} `json:"data"`
-}
-
-func (s *loginState) loginToken(ctx context.Context, cli State) (string, error) {
+func loginToken(ctx context.Context, cli State) (string, error) {
 	url, err := cli.Url("/api/login/token", nil)
 	if err != nil {
 		return "", fmt.Errorf("failed to get loginToken url: %w", err)
 	}
-	resp, err := cli.Http(ctx, &proto.HttpRequest{
-		Method: "GET",
-		Url:    url,
-	})
+	type tokenData struct {
+		Token string `json:"token"`
+	}
+	data, err := loginData[tokenData](ctx, cli, "loginToken", &proto.HttpRequest{Method: "GET", Url: url})
 	if err != nil {
-		return "", fmt.Errorf("loginToken failed: %w", rpcFailure{err})
+		return "", err
 	}
-	if resp.Code != 0 {
-		return "", fmt.Errorf("loginToken rejected (%d)", resp.Code)
-	}
-	login := &LoginResponse{}
-	if err := json.Unmarshal([]byte(resp.Data), login); err != nil {
-		return "", errors.New("invalid login token response")
-	}
-	if login.Code != 0 {
-		return "", fmt.Errorf("loginToken rejected (%d)", login.Code)
-	}
-	if login.Data.Token == "" {
+	if data.Token == "" {
 		return "", errors.New("missing login token")
 	}
-	return login.Data.Token, nil
+	return data.Token, nil
 }
 
-func (s *loginState) printLoginToken(ctx context.Context, cli State, token string) error {
+func printLoginToken(ctx context.Context, cli State, token string) error {
 	url, err := cli.Url("/api/token/verify/view", map[string]string{"token": token})
 	if err != nil {
 		return fmt.Errorf("failed to printLoginToken: %w", err)
@@ -177,24 +125,7 @@ func (s *loginState) printLoginToken(ctx context.Context, cli State, token strin
 	return nil
 }
 
-//	{
-//	    "code": 0,
-//	    "action": "",
-//	    "message": "",
-//	    "data": {
-//	        "result": "success"
-//	    }
-//	}
-type CheckLoginTokenResponse struct {
-	Code    int    `json:"code"`
-	Action  string `json:"action"`
-	Message string `json:"message"`
-	Data    struct {
-		Result string `json:"result"`
-	} `json:"data"`
-}
-
-func (s *loginState) checkLoginToken(ctx context.Context, cli State, token string) (string, error) {
+func checkLoginToken(ctx context.Context, cli State, token string) (string, error) {
 	url, err := cli.Url("/api/login/token/check", map[string]string{
 		"token":       token,
 		"login_scene": "feilian",
@@ -202,12 +133,9 @@ func (s *loginState) checkLoginToken(ctx context.Context, cli State, token strin
 	if err != nil {
 		return "", fmt.Errorf("failed to get checkLoginToken url: %w", err)
 	}
-	resp, err := cli.Http(ctx, &proto.HttpRequest{
-		Method: "GET",
-		Url:    url,
-	})
+	resp, err := callHTTP(ctx, cli, "verifyLoginToken", &proto.HttpRequest{Method: "GET", Url: url})
 	if err != nil {
-		return "", fmt.Errorf("verifyLoginToken failed: %w", rpcFailure{err})
+		return "", err
 	}
 	// Only the QR check may report 1005 while waiting for the phone.
 	// The service can return it in either the RPC envelope or the JSON body.
@@ -218,8 +146,14 @@ func (s *loginState) checkLoginToken(ctx context.Context, cli State, token strin
 	if resp.Code == scanPending && resp.Data == "" {
 		return "pending", nil
 	}
-	verify := &CheckLoginTokenResponse{}
-	if err := json.Unmarshal([]byte(resp.Data), verify); err != nil {
+	var verify struct {
+		Code   int    `json:"code"`
+		Action string `json:"action"`
+		Data   struct {
+			Result string `json:"result"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(resp.Data), &verify); err != nil {
 		return "", errors.New("invalid login status response")
 	}
 	if verify.Action == "alert" {
@@ -247,13 +181,13 @@ const (
 
 var errQRExpired = errors.New("login QR code expired")
 
-func (s *loginState) waitForScan(ctx context.Context, cli State, token string) error {
+func waitForScan(ctx context.Context, cli State, token string) error {
 	scanCtx, cancel := context.WithTimeout(ctx, qrLifetime)
 	defer cancel()
 	confirming := false
 	failures := 0
 	for {
-		result, err := s.checkLoginToken(scanCtx, cli, token)
+		result, err := checkLoginToken(scanCtx, cli, token)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -301,21 +235,14 @@ func (s *loginState) waitForScan(ctx context.Context, cli State, token string) e
 	}
 }
 
-func (s *loginState) Execute(ctx context.Context, cli State) error {
+func login(ctx context.Context, cli State) error {
 	ctx, cancel := context.WithTimeout(ctx, loginTimeout)
 	defer cancel()
 
-	match, err := s.matchCode(ctx, cli)
-	if err != nil {
+	if err := setupCompany(ctx, cli); err != nil {
 		return err
 	}
-	if err := cli.SetCompanyDomain(match.Data.Domain); err != nil {
-		return err
-	}
-	if err := s.setCompanyInfo(ctx, cli, match); err != nil {
-		return err
-	}
-	hasLogin, err := s.probeLogin(ctx, cli)
+	hasLogin, err := probeLogin(ctx, cli)
 	if err != nil {
 		return err
 	}
@@ -332,14 +259,14 @@ func (s *loginState) Execute(ctx context.Context, cli State) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		token, err := s.loginToken(ctx, cli)
+		token, err := loginToken(ctx, cli)
 		if err != nil {
 			return fmt.Errorf("failed to get login token: %w", err)
 		}
-		if err := s.printLoginToken(ctx, cli, token); err != nil {
+		if err := printLoginToken(ctx, cli, token); err != nil {
 			return err
 		}
-		err = s.waitForScan(ctx, cli, token)
+		err = waitForScan(ctx, cli, token)
 		if errors.Is(err, errQRExpired) {
 			continue
 		}

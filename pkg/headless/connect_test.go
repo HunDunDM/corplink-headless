@@ -124,15 +124,15 @@ func TestInitialVPNConnection(t *testing.T) {
 					return &proto.VpnStatusResponse{Data: &proto.VpnStatusInfo{Status: status}}, nil
 				}}
 				start := time.Now()
-				err := Connect().Execute(t.Context(), client)
+				err := connect(t.Context(), client)
 				if tc.wantError == "" && err != nil {
-					t.Fatalf("Execute() error = %v", err)
+					t.Fatalf("connect() error = %v", err)
 				}
 				if tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError)) {
-					t.Fatalf("Execute() error = %v, wanted %q", err, tc.wantError)
+					t.Fatalf("connect() error = %v, wanted %q", err, tc.wantError)
 				}
 				if tc.failAt != 0 && !errors.Is(err, rpcError) {
-					t.Fatalf("Execute() error does not wrap %v: %v", rpcError, err)
+					t.Fatalf("connect() error does not wrap %v: %v", rpcError, err)
 				}
 				if isTransientVPNError(err) != tc.wantTransient {
 					t.Fatalf("unexpected retry classification for %v", err)
@@ -155,7 +155,7 @@ func TestConnectSkipsConfiguredMFAWhenNotRequired(t *testing.T) {
 		return &proto.VpnStatusResponse{Data: &proto.VpnStatusInfo{Status: proto.VpnStatus_Connected}}, nil
 	}}
 	ui := &scriptedMFA{}
-	if err := Connect().Execute(WithInteraction(t.Context(), ui), client); err != nil {
+	if err := connect(WithInteraction(t.Context(), ui), client); err != nil {
 		t.Fatal(err)
 	}
 	if client.checked != 1 || len(ui.prompts) != 0 || len(ui.notices) != 0 {
@@ -183,7 +183,7 @@ func TestConnectVPNWithVerification(t *testing.T) {
 		done := make(chan error, 1)
 		go func() {
 			done <- runWithTerminal(ctx, server, func(ctx context.Context) error {
-				return Connect().Execute(ctx, client)
+				return connect(ctx, client)
 			})
 		}()
 
@@ -261,12 +261,12 @@ func TestConnectVPNRetriesWhenVPNListIsNotReady(t *testing.T) {
 				client := &connectRetryStub{connectCodes: tc.codes}
 				client.status = connectedImmediately
 				start := time.Now()
-				err := Connect().Execute(t.Context(), client)
+				err := connect(t.Context(), client)
 				if tc.wantErr == "" && err != nil {
-					t.Fatalf("Execute() error = %v", err)
+					t.Fatalf("connect() error = %v", err)
 				}
 				if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
-					t.Fatalf("Execute() error = %v, wanted %q", err, tc.wantErr)
+					t.Fatalf("connect() error = %v, wanted %q", err, tc.wantErr)
 				}
 				if isTransientVPNError(err) != tc.wantTransient {
 					t.Fatalf("unexpected retry classification for %v", err)
@@ -294,7 +294,7 @@ func TestConnectVPNRetryStopsWhenContextIsCanceled(t *testing.T) {
 		}()
 		done := make(chan error, 1)
 		go func() {
-			done <- (&connectState{}).connectVPNWithRetry(ctx, client)
+			done <- connectVPNWithRetry(ctx, client)
 		}()
 		synctest.Wait()
 		if err := <-done; !errors.Is(err, context.Canceled) || client.connects != 1 {
@@ -310,9 +310,9 @@ func TestInitialVPNConnectionStatusDeadline(t *testing.T) {
 			return nil, ctx.Err()
 		}}
 		start := time.Now()
-		err := Connect().Execute(t.Context(), client)
+		err := connect(t.Context(), client)
 		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("Execute() error = %v, wanted deadline exceeded", err)
+			t.Fatalf("connect() error = %v, wanted deadline exceeded", err)
 		}
 		if elapsed := time.Since(start); elapsed != time.Minute {
 			t.Errorf("elapsed time = %s, wanted 1 minute", elapsed)
@@ -320,30 +320,24 @@ func TestInitialVPNConnectionStatusDeadline(t *testing.T) {
 	})
 }
 
-func TestWaitExitLogsStatusChanges(t *testing.T) {
+func TestMonitorVPNLogsStatusChanges(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var output strings.Builder
 		defer log.SetOutput(log.Writer())
 		log.SetOutput(&output)
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
 		states := []proto.VpnStatus{
-			proto.VpnStatus_Reasserting, proto.VpnStatus_Connecting,
+			proto.VpnStatus_Reasserting, proto.VpnStatus_Reasserting,
+			proto.VpnStatus_Connecting, proto.VpnStatus_Connected,
 			proto.VpnStatus_Disconnecting, proto.VpnStatus_Disconnected,
-			proto.VpnStatus_Disconnected, proto.VpnStatus_Connected,
 		}
 		client := &vpnConnectionStub{status: func(_ context.Context, check int) (*proto.VpnStatusResponse, error) {
 			if check == 1 {
-				return nil, errors.New("RPC failed")
-			}
-			if check > len(states)+1 {
-				cancel()
-				return nil, ctx.Err()
+				return nil, status.Error(codes.Unavailable, "temporary outage")
 			}
 			return &proto.VpnStatusResponse{Data: &proto.VpnStatusInfo{Status: states[check-2]}}, nil
 		}}
-		if err := WaitExit().Execute(ctx, client); err != nil {
-			t.Fatal(err)
+		if err := monitorVPN(t.Context(), client); !errors.Is(err, errVPNDisconnected) {
+			t.Fatalf("monitorVPN() error = %v", err)
 		}
 		for _, message := range []string{"failed to get VPN status", "Reasserting", "Connecting", "Disconnecting", "VPN disconnected", "VPN connected"} {
 			if strings.Count(output.String(), message) != 1 {
@@ -353,7 +347,7 @@ func TestWaitExitLogsStatusChanges(t *testing.T) {
 	})
 }
 
-func TestWaitExitCancelsStatusPoll(t *testing.T) {
+func TestMonitorVPNCancelsStatusPoll(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -367,8 +361,8 @@ func TestWaitExitCancelsStatusPoll(t *testing.T) {
 			<-ctx.Done()
 			return nil, ctx.Err()
 		}}
-		if err := WaitExit().Execute(ctx, client); err != nil {
-			t.Fatalf("Execute() error = %v", err)
+		if err := monitorVPN(ctx, client); err != nil {
+			t.Fatalf("monitorVPN() error = %v", err)
 		}
 		if client.checked != 1 {
 			t.Errorf("checks = %d, wanted 1", client.checked)
@@ -424,7 +418,7 @@ func TestVPNListRetries(t *testing.T) {
 				log.SetOutput(&output)
 				cli := &vpnListStub{failures: tc.failures}
 				start := time.Now()
-				loggedIn, err := (&loginState{}).probeLogin(t.Context(), cli)
+				loggedIn, err := probeLogin(t.Context(), cli)
 				if status.Code(err) != tc.wantCode || loggedIn != (tc.wantCode == codes.OK) ||
 					cli.calls != tc.calls || time.Since(start) != tc.wait {
 					t.Fatalf("loggedIn=%t err=%v calls=%d wait=%v", loggedIn, err, cli.calls, time.Since(start))
@@ -489,11 +483,11 @@ func TestSavedLoginRecoversFromVPNListFailures(t *testing.T) {
 func TestVPNListRejection(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cli := &vpnListStub{replyCode: 101}
-		if loggedIn, err := (&loginState{}).probeLogin(t.Context(), cli); loggedIn || err != nil || cli.calls != 1 {
+		if loggedIn, err := probeLogin(t.Context(), cli); loggedIn || err != nil || cli.calls != 1 {
 			t.Fatalf("loggedIn=%t err=%v calls=%d", loggedIn, err, cli.calls)
 		}
 		cli = &vpnListStub{replyCode: 403}
-		err := Connect().Execute(t.Context(), cli)
+		err := connect(t.Context(), cli)
 		if err == nil || !strings.Contains(err.Error(), "403") || strings.Contains(err.Error(), "sensitive") ||
 			cli.calls != 1 || cli.connects != 0 {
 			t.Fatalf("list failure: %v calls=%d connects=%d", err, cli.calls, cli.connects)
@@ -634,7 +628,7 @@ func TestVPNRecoveryAfterConsecutiveStatusFailures(t *testing.T) {
 			return &proto.VpnStatusResponse{Code: vpnListNotReady}, nil
 		}}
 		start := time.Now()
-		err := waitExitAndRecover().Execute(t.Context(), client)
+		err := monitorVPN(t.Context(), client)
 		if !errors.Is(err, errVPNStatusUnavailable) || client.checked != 6 || time.Since(start) != time.Minute {
 			t.Fatalf("error=%v checks=%d elapsed=%s", err, client.checked, time.Since(start))
 		}
@@ -646,9 +640,9 @@ func TestVPNRecoveryStopsOnPermanentStatusError(t *testing.T) {
 		client := &vpnConnectionStub{status: func(context.Context, int) (*proto.VpnStatusResponse, error) {
 			return nil, status.Error(codes.Unauthenticated, "saved login expired")
 		}}
-		err := waitExitAndRecover().Execute(t.Context(), client)
+		err := monitorVPN(t.Context(), client)
 		if err == nil || !strings.Contains(err.Error(), "not recoverable") {
-			t.Fatalf("waitExitAndRecover() error = %v", err)
+			t.Fatalf("monitorVPN() error = %v", err)
 		}
 		if client.checked != 1 {
 			t.Fatalf("status checks = %d, wanted 1", client.checked)

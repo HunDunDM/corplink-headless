@@ -91,12 +91,9 @@ func callMFA(ctx context.Context, cli State, path string, body map[string]string
 		return nil, err
 	}
 	req.Url = u
-	resp, err := cli.Http(ctx, req)
+	resp, err := callHTTP(ctx, cli, "MFA request", req)
 	if err != nil {
-		return nil, fmt.Errorf("MFA request failed: %w", rpcFailure{err})
-	}
-	if resp == nil {
-		return nil, errors.New("missing MFA RPC response")
+		return nil, err
 	}
 	if resp.GetCode() != 0 {
 		return nil, mfaRejection(resp.GetCode())

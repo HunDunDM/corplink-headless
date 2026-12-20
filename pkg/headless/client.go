@@ -146,7 +146,7 @@ func (c *Client) Run(ctx context.Context) error {
 	ctx = metadata.NewOutgoingContext(ctx, md)
 	ui := interactionFrom(ctx)
 
-	if err := Login().Execute(ctx, c); err != nil {
+	if err := login(ctx, c); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -155,7 +155,7 @@ func (c *Client) Run(ctx context.Context) error {
 	if ui != nil {
 		ui.Notify("Connecting VPN…")
 	}
-	if err := Connect().Execute(ctx, c); err != nil {
+	if err := connect(ctx, c); err != nil {
 		if ctx.Err() == nil {
 			if isTransientVPNError(err) {
 				err = MarkTemporary(err)
@@ -167,11 +167,8 @@ func (c *Client) Run(ctx context.Context) error {
 			ui.Connected()
 		}
 		for {
-			err := waitExitAndRecover().Execute(ctx, c)
-			if err == nil {
-				break
-			}
-			if ctx.Err() != nil {
+			err := monitorVPN(ctx, c)
+			if err == nil || ctx.Err() != nil {
 				break
 			}
 			if !errors.Is(err, errVPNDisconnected) && !errors.Is(err, errVPNStatusUnavailable) {
@@ -186,7 +183,7 @@ func (c *Client) Run(ctx context.Context) error {
 	// Preserve RPC metadata and give disconnect its own deadline after shutdown starts.
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if err := Disconnect().Execute(shutdownCtx, c); err != nil {
+	if err := disconnect(shutdownCtx, c); err != nil {
 		return fmt.Errorf("failed to disconnect VPN: %w", err)
 	}
 	return nil
@@ -201,8 +198,16 @@ type State interface {
 	Url(path string, queries map[string]string) (string, error)
 }
 
-type Step interface {
-	Execute(context.Context, State) error
+// callHTTP redacts transport errors. Each endpoint interprets its own response codes.
+func callHTTP(ctx context.Context, cli State, operation string, req *proto.HttpRequest, opts ...grpc.CallOption) (*proto.HttpResponse, error) {
+	resp, err := cli.Http(ctx, req, opts...)
+	if err != nil {
+		return nil, fmt.Errorf("%s failed: %w", operation, rpcFailure{err})
+	}
+	if resp == nil {
+		return nil, fmt.Errorf("missing %s RPC response", operation)
+	}
+	return resp, nil
 }
 
 func waitForPoll(ctx context.Context, interval time.Duration) error {
