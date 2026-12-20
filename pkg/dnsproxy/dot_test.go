@@ -55,16 +55,19 @@ func startTestDoTServer(t *testing.T, handler dns.Handler) (string, *x509.CertPo
 }
 
 func TestNewClientUsesDNSOverTLS(t *testing.T) {
-	client := newClient().client
-	if client.Net != "tcp-tls" {
-		t.Fatalf("client.Net = %q, want tcp-tls", client.Net)
+	client := newClient()
+	if client.client.Net != "tcp-tls" {
+		t.Fatalf("client.Net = %q, want tcp-tls", client.client.Net)
 	}
-	if client.Timeout != queryTimeout || client.Dialer == nil || client.Dialer.Timeout != queryTimeout {
+	if client.client.Timeout != queryTimeout || client.client.Dialer == nil || client.client.Dialer.Timeout != queryTimeout {
 		t.Fatalf("client timeouts are not %s", queryTimeout)
 	}
-	if client.TLSConfig == nil || client.TLSConfig.MinVersion != tls.VersionTLS12 ||
-		client.TLSConfig.ServerName != upstreamServerName {
-		t.Fatalf("unexpected TLS configuration: %#v", client.TLSConfig)
+	if client.client.TLSConfig == nil || client.client.TLSConfig.MinVersion != tls.VersionTLS12 {
+		t.Fatalf("unexpected TLS configuration: %#v", client.client.TLSConfig)
+	}
+	if len(client.upstreams) != 2 || client.upstreams[0] != (upstream{address: "223.5.5.5:853", serverName: "223.5.5.5"}) ||
+		client.upstreams[1] != (upstream{address: "8.8.8.8:853", serverName: "8.8.8.8"}) {
+		t.Fatalf("unexpected DoT upstreams: %#v", client.upstreams)
 	}
 }
 
@@ -135,5 +138,36 @@ func TestClientReconnectsAfterUpstreamDisconnect(t *testing.T) {
 	}
 	if got := requests.Load(); got != 2 {
 		t.Fatalf("upstream requests = %d, want 2", got)
+	}
+}
+
+func TestClientFallsBackToNextUpstream(t *testing.T) {
+	firstRequests := atomic.Int32{}
+	firstAddress, _ := startTestDoTServer(t, dns.HandlerFunc(func(writer dns.ResponseWriter, request *dns.Msg) {
+		firstRequests.Add(1)
+		writer.Hijack()
+		_ = writer.Close()
+	}))
+	secondRequests := atomic.Int32{}
+	secondAddress, _ := startTestDoTServer(t, dns.HandlerFunc(func(writer dns.ResponseWriter, request *dns.Msg) {
+		secondRequests.Add(1)
+		response := new(dns.Msg)
+		response.SetReply(request)
+		if err := writer.WriteMsg(response); err != nil {
+			t.Errorf("write test response: %v", err)
+		}
+	}))
+	client := newClientWithUpstreams([]upstream{
+		{address: firstAddress, serverName: "dns.test"},
+		{address: secondAddress, serverName: "dns.test"},
+	})
+	client.client.TLSConfig.InsecureSkipVerify = true //nolint:gosec // test servers use ephemeral certificates
+	request := new(dns.Msg)
+	request.SetQuestion("example.test.", dns.TypeA)
+	if _, err := client.exchange(t.Context(), request); err != nil {
+		t.Fatalf("exchange() error = %v", err)
+	}
+	if firstRequests.Load() != 1 || secondRequests.Load() != 1 {
+		t.Fatalf("upstream requests = %d and %d, want one request on each", firstRequests.Load(), secondRequests.Load())
 	}
 }

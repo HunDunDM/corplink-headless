@@ -63,9 +63,9 @@ interface by default. Only clients on the host can use this published address.
 3proxy uses Feilian's local DNS so split-domain names resolve to the virtual
 addresses routed through the VPN tunnel. Other container DNS requests are
 redirected on the physical interface to the headless client's DNS-over-TLS
-proxy, which uses `223.5.5.5:853`. This keeps public DNS requests from leaving
-the container as plaintext. DNS traffic sent through the Feilian `utun`
-interface is not redirected.
+proxy, which uses `223.5.5.5:853` or `8.8.8.8:853`. This keeps public DNS
+requests from leaving the physical container interface as plaintext. DNS
+traffic sent through the Feilian `utun` interface is not redirected.
 
 ## Sign in again
 
@@ -389,6 +389,9 @@ its own login state.
 `make start` configures `223.5.5.5` as the container's initial resolver and
 grants `NET_ADMIN` so Feilian can create its TUN interface and routes. The
 `iptables` DNS redirect and NAT rules in `startup.sh` also require `NET_RAW`.
+After Feilian creates `utun`, `fixroute` changes only the container's default
+route to that interface. Feilian's more-specific enterprise routes remain
+unchanged. When `utun` disappears, it restores the physical default route.
 Feilian uses `127.0.0.1:31080` and `127.0.0.1:31443` for browser quick login
 inside the container. These ports stay inside the VM.
 

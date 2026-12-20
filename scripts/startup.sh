@@ -26,9 +26,9 @@ ensure_nat_jump() {
     fi
 }
 
-# Keep all container-originated public DNS on the local DoT proxy. Feilian's
-# split-DNS listener uses loopback and enterprise DNS uses utun, so only the
-# physical default interface is redirected here.
+# Keep public DNS leaving the physical container interface on the local DoT
+# proxy. Feilian's split-DNS listener uses loopback and enterprise DNS uses
+# utun, so DNS already leaving through utun is left untouched.
 default_interface="$(ip route show default | awk 'NR == 1 {print $5}')"
 if [ -z "${default_interface}" ]; then
     echo 'Could not determine the container default network interface' >&2
@@ -43,8 +43,9 @@ iptables -t nat -A CORPLINK_MASQ -j MASQUERADE
 ensure_nat_jump POSTROUTING CORPLINK_MASQ
 
 prepare_nat_chain CORPLINK_DNS
-iptables -t nat -A CORPLINK_DNS -o "${default_interface}" -p udp --dport 53 -j REDIRECT --to-ports 1053
-iptables -t nat -A CORPLINK_DNS -o "${default_interface}" -p tcp --dport 53 -j REDIRECT --to-ports 1053
+for protocol in udp tcp; do
+    iptables -t nat -A CORPLINK_DNS -o "${default_interface}" -p "$protocol" --dport 53 -j REDIRECT --to-ports 1053
+done
 ensure_nat_jump OUTPUT CORPLINK_DNS
 
 if [ -f /etc/supervisord.conf ]; then

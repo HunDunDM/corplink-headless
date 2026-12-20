@@ -14,11 +14,19 @@ import (
 )
 
 const (
-	listenAddress      = "127.0.0.1:1053"
-	upstreamAddress    = "223.5.5.5:853"
-	upstreamServerName = "223.5.5.5"
-	queryTimeout       = 5 * time.Second
+	listenAddress = "127.0.0.1:1053"
+	queryTimeout  = 5 * time.Second
 )
+
+type upstream struct {
+	address    string
+	serverName string
+}
+
+var dotUpstreams = []upstream{
+	{address: "223.5.5.5:853", serverName: "223.5.5.5"},
+	{address: "8.8.8.8:853", serverName: "8.8.8.8"},
+}
 
 // Server forwards plain DNS received from the container's redirected port 53
 // traffic to a DNS-over-TLS upstream. It deliberately has no plaintext
@@ -32,10 +40,12 @@ type Server struct {
 }
 
 type client struct {
-	mu       sync.Mutex
-	conn     *dns.Conn
-	client   *dns.Client
-	upstream string
+	mu        sync.Mutex
+	conn      *dns.Conn
+	client    *dns.Client
+	upstreams []upstream
+	current   int
+	connIndex int
 }
 
 // Start starts the IPv4 UDP and TCP listeners used by the iptables redirect.
@@ -78,19 +88,22 @@ func Start(ctx context.Context) (*Server, error) {
 }
 
 func newClient() *client {
-	return newClientFor(upstreamAddress, upstreamServerName)
+	return newClientWithUpstreams(dotUpstreams)
 }
 
 func newClientFor(address, serverName string) *client {
+	return newClientWithUpstreams([]upstream{{address: address, serverName: serverName}})
+}
+
+func newClientWithUpstreams(upstreams []upstream) *client {
 	return &client{client: &dns.Client{
 		Net:     "tcp-tls",
 		Timeout: queryTimeout,
 		Dialer:  &net.Dialer{Timeout: queryTimeout},
 		TLSConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12,
-			ServerName: serverName,
 		},
-	}, upstream: address}
+	}, upstreams: append([]upstream(nil), upstreams...), connIndex: -1}
 }
 
 func (s *Server) serve(server *dns.Server) {
@@ -145,31 +158,49 @@ func (c *client) exchange(ctx context.Context, request *dns.Msg) (*dns.Msg, erro
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for attempt := 0; attempt < 2; attempt++ {
+	if len(c.upstreams) == 0 {
+		return nil, errors.New("no DNS-over-TLS upstreams configured")
+	}
+	start := c.current % len(c.upstreams)
+	var lastErr error
+	for attempt := 0; attempt < len(c.upstreams); attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		index := (start + attempt) % len(c.upstreams)
+		endpoint := c.upstreams[index]
+		if c.conn != nil && c.connIndex != index {
+			_ = c.conn.Close()
+			c.conn = nil
+		}
+		exchangeClient := *c.client
+		exchangeClient.TLSConfig = c.client.TLSConfig.Clone()
+		exchangeClient.TLSConfig.ServerName = endpoint.serverName
 		requestContext, cancel := context.WithTimeout(ctx, queryTimeout)
 		if c.conn == nil {
-			conn, err := c.client.DialContext(requestContext, c.upstream)
+			conn, err := exchangeClient.DialContext(requestContext, endpoint.address)
 			if err != nil {
 				cancel()
-				return nil, fmt.Errorf("connect DNS-over-TLS upstream: %w", err)
+				lastErr = fmt.Errorf("connect DNS-over-TLS upstream %s: %w", endpoint.address, err)
+				c.current = (index + 1) % len(c.upstreams)
+				continue
 			}
 			c.conn = conn
+			c.connIndex = index
 		}
-		response, _, err := c.client.ExchangeWithConnContext(requestContext, request, c.conn)
+		response, _, err := exchangeClient.ExchangeWithConnContext(requestContext, request, c.conn)
 		cancel()
 		if err == nil {
+			c.current = index
 			return response, nil
 		}
 		_ = c.conn.Close()
 		c.conn = nil
-		if attempt == 1 {
-			return nil, err
-		}
+		c.connIndex = -1
+		lastErr = fmt.Errorf("query DNS-over-TLS upstream %s: %w", endpoint.address, err)
+		c.current = (index + 1) % len(c.upstreams)
 	}
-	return nil, errors.New("DNS-over-TLS exchange failed")
+	return nil, lastErr
 }
 
 func (c *client) close() {
@@ -179,4 +210,5 @@ func (c *client) close() {
 		_ = c.conn.Close()
 		c.conn = nil
 	}
+	c.connIndex = -1
 }

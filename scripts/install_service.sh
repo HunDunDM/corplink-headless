@@ -121,52 +121,42 @@ stderr_logfile=/var/log/supervisor/3proxy.err
 stdout_logfile=/var/log/supervisor/3proxy.log
 EOF
 
-    # Fix ssh stuck at debug1: expecting SSH2_MSG_KEX_DH_GEX_REPLY
+    # Keep the Feilian split routes intact while sending all other traffic
+    # through its utun interface. The original physical default route is
+    # restored as soon as utun disappears. Also keep the tunnel MTU at 1200
+    # to avoid SSH sessions stalling during key exchange.
     # See https://serverfault.com/a/670081
-    cat <<EOF >/usr/local/bin/fixsshmtu.sh
-#!/bin/bash
-while true; do
-  sleep 10
-  [[ -d /sys/class/net/utun ]] || continue
-  mtu=\$(cat /sys/class/net/utun/mtu 2>/dev/null)
-  [[ "\$mtu" =~ ^[0-9]+$ ]] || continue
-  [[ "\$mtu" -eq 1200 ]] && continue
-  ifconfig utun mtu 1200
-done
-EOF
-    chmod +x /usr/local/bin/fixsshmtu.sh
-    mkdir -p /var/log/fixsshmtu/
-    cat <<EOF >"${SUPERVISOR_CONF_DIR}/fixsshmtu.conf"
-[program:fixsshmtu]
-command=/usr/local/bin/fixsshmtu.sh
-autostart=true
-autorestart=true
-stderr_logfile=/var/log/fixsshmtu/stderr.log
-stdout_logfile=/var/log/fixsshmtu/stdout.log
-EOF
-
-    # Ensure the GitHub route uses the VPN interface.
-    # See https://api.github.com/meta
     cat <<EOF >/usr/local/bin/fixroute.sh
 #!/bin/bash
-routes=(
-    185.199.108.0/22
-    192.30.252.0/22
-    140.82.112.0/20
-    143.55.64.0/20
-)
-while true; do
-    sleep 5
-    if [[ -d /sys/class/net/utun ]]; then
-        for route in "\${routes[@]}"; do
-            ip route show "\$route" dev utun | grep -q . && continue
-            ip route add "\$route" dev utun
-        done
-    else
-        for route in "\${routes[@]}"; do
-            ip route del "\$route" dev utun 2>/dev/null || true
-        done
+set -u
+
+physical_default="\$(ip -4 route show default | head -n 1)"
+
+utun_ready() {
+    [[ -d /sys/class/net/utun ]] || return 1
+    ip -4 addr show dev utun | grep -Eq '[[:space:]]inet [0-9]+[.][0-9]+[.][0-9]+[.]'
+}
+
+configure_utun() {
+    if ! utun_ready; then
+        if [[ -n "\$physical_default" ]]; then
+            current_default=\$(ip -4 route show default | head -n 1)
+            [[ "\$current_default" = "\$physical_default" ]] || ip -4 route replace \$physical_default || true
+        fi
+        return
     fi
+
+    current_default=\$(ip -4 route show default | head -n 1)
+    [[ "\$current_default" == *" dev utun"* ]] || ip -4 route replace default dev utun || true
+    mtu=\$(cat /sys/class/net/utun/mtu 2>/dev/null || true)
+    if [[ "\$mtu" =~ ^[0-9]+$ ]] && [[ "\$mtu" -ne 1200 ]]; then
+        ifconfig utun mtu 1200 || true
+    fi
+}
+
+while true; do
+    configure_utun
+    sleep 10
 done
 EOF
     chmod +x /usr/local/bin/fixroute.sh
