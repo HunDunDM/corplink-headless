@@ -2,6 +2,7 @@ package headless
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"time"
@@ -19,6 +20,14 @@ const (
 	// ConnectVpn can succeed.
 	vpnListNotReady = 20210032
 )
+
+type vpnRejection int32
+
+func (code vpnRejection) Error() string {
+	return fmt.Sprintf("rejected (%d)", code)
+}
+
+var errVPNConnectTimeout = errors.New("VPN connection timed out")
 
 var vpnListRetryDelays = [...]time.Duration{
 	5 * time.Second,
@@ -58,29 +67,29 @@ func getVPNList(ctx context.Context, cli State) (*proto.VpnListResponse, error) 
 	}
 }
 
-func (s *connectState) connectVPN(ctx context.Context, cli State) (int32, error) {
+func (s *connectState) connectVPN(ctx context.Context, cli State) error {
 	resp, err := cli.ConnectVpn(ctx, &proto.ConnectVpnRequest{
 		Server: int32(cli.GetVPNServerID()), // -1 means auto
 		Mode:   cli.GetVPNMode(),
 	})
 	if err != nil {
-		return 0, fmt.Errorf("failed to connectVPN: %w", rpcFailure{err})
+		return fmt.Errorf("failed to connectVPN: %w", rpcFailure{err})
 	}
 	if resp.GetCode() != 0 {
-		return resp.GetCode(), fmt.Errorf("ConnectVpn rejected (%d)", resp.GetCode())
+		return fmt.Errorf("ConnectVpn %w", vpnRejection(resp.GetCode()))
 	}
-	return 0, nil
+	return nil
 }
 
 func (s *connectState) connectVPNWithRetry(ctx context.Context, cli State) error {
 	const maxMFARounds = 2
 	mfaRounds := 0
 	for retry := 0; ; {
-		code, err := s.connectVPN(ctx, cli)
+		err := s.connectVPN(ctx, cli)
 		if err == nil {
 			return nil
 		}
-		if code == mfaRequired && mfaRounds < maxMFARounds {
+		if errors.Is(err, vpnRejection(mfaRequired)) && mfaRounds < maxMFARounds {
 			mfaRounds++
 			if err := completeMFA(ctx, cli); err != nil {
 				return fmt.Errorf("VPN verification failed: %w", err)
@@ -90,13 +99,13 @@ func (s *connectState) connectVPNWithRetry(ctx context.Context, cli State) error
 			}
 			continue
 		}
-		if code != vpnListNotReady || retry == len(vpnListRetryDelays) {
+		if !errors.Is(err, vpnRejection(vpnListNotReady)) || retry == len(vpnListRetryDelays) {
 			return fmt.Errorf("failed to connect: %w", err)
 		}
 
 		delay := vpnListRetryDelays[retry]
 		retry++
-		log.Printf("VPN list is not ready (%d), retrying connection in %s (%d/%d)", code, delay, retry, len(vpnListRetryDelays))
+		log.Printf("VPN list is not ready (%d), retrying connection in %s (%d/%d)", vpnListNotReady, delay, retry, len(vpnListRetryDelays))
 		if err := waitForPoll(ctx, delay); err != nil {
 			return fmt.Errorf("failed to connect: %w", err)
 		}
@@ -105,7 +114,7 @@ func (s *connectState) connectVPNWithRetry(ctx context.Context, cli State) error
 			return fmt.Errorf("failed to refresh VPN list: %w", err)
 		}
 		if resp.GetCode() != 0 {
-			return fmt.Errorf("GetVpnList rejected (%d)", resp.GetCode())
+			return fmt.Errorf("GetVpnList %w", vpnRejection(resp.GetCode()))
 		}
 	}
 }
@@ -121,7 +130,7 @@ func vpnStatus(ctx context.Context, cli State) (proto.VpnStatus, error) {
 		return 0, fmt.Errorf("failed to getVpnStatus: %w", rpcFailure{err})
 	}
 	if resp.GetCode() != 0 {
-		return 0, fmt.Errorf("GetVpnStatus rejected (%d)", resp.GetCode())
+		return 0, fmt.Errorf("GetVpnStatus %w", vpnRejection(resp.GetCode()))
 	}
 	data := resp.GetData()
 	if data == nil {
@@ -136,7 +145,7 @@ func (s *connectState) Execute(ctx context.Context, cli State) error {
 		return fmt.Errorf("failed to list VPNs: %w", err)
 	}
 	if resp.GetCode() != 0 {
-		return fmt.Errorf("GetVpnList rejected (%d)", resp.GetCode())
+		return fmt.Errorf("GetVpnList %w", vpnRejection(resp.GetCode()))
 	}
 	if err := s.connectVPNWithRetry(ctx, cli); err != nil {
 		return err
@@ -158,5 +167,5 @@ func (s *connectState) Execute(ctx context.Context, cli State) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("VPN connection timed out after %d status checks", maxStatusChecks)
+	return fmt.Errorf("%w after %d status checks", errVPNConnectTimeout, maxStatusChecks)
 }

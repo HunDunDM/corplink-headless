@@ -15,9 +15,7 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-type loginState struct {
-	usedSavedLogin bool
-}
+type loginState struct{}
 
 func Login() Step {
 	return &loginState{}
@@ -322,7 +320,6 @@ func (s *loginState) Execute(ctx context.Context, cli State) error {
 		return err
 	}
 	if hasLogin {
-		s.usedSavedLogin = true
 		log.Print("Using saved login")
 		return nil
 	}

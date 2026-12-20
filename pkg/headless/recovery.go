@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"strings"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -25,16 +24,12 @@ type temporaryError struct{ cause error }
 func (e temporaryError) Error() string { return e.cause.Error() }
 func (e temporaryError) Unwrap() error { return e.cause }
 
-func markTemporary(err error) error {
+// MarkTemporary requests EX_TEMPFAIL when the client exits.
+func MarkTemporary(err error) error {
 	if err == nil {
 		return nil
 	}
 	return temporaryError{cause: err}
-}
-
-// MarkTemporary marks an error as retryable by the process supervisor.
-func MarkTemporary(err error) error {
-	return markTemporary(err)
 }
 
 func IsTemporary(err error) bool {
@@ -43,19 +38,13 @@ func IsTemporary(err error) bool {
 }
 
 func isTransientVPNError(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return true
-	}
 	switch status.Code(err) {
 	case codes.DeadlineExceeded, codes.Unavailable:
 		return true
-	default:
-		message := err.Error()
-		return strings.Contains(message, "20210032") || strings.Contains(message, "VPN connection timed out")
 	}
+	return errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, errVPNConnectTimeout) ||
+		errors.Is(err, vpnRejection(vpnListNotReady))
 }
 
 func recoverVPN(ctx context.Context, cli State) error {
@@ -83,5 +72,5 @@ func recoverVPN(ctx context.Context, cli State) error {
 		}
 		log.Printf("VPN recovery attempt %d/%d failed: %s", attempt+1, len(vpnRecoveryDelays)+1, err)
 	}
-	return markTemporary(fmt.Errorf("VPN recovery failed after %d attempts: %w", len(vpnRecoveryDelays)+1, lastErr))
+	return MarkTemporary(fmt.Errorf("VPN recovery failed after %d attempts: %w", len(vpnRecoveryDelays)+1, lastErr))
 }

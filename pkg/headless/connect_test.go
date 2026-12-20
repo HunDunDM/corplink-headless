@@ -100,14 +100,15 @@ func (s *vpnConnectionStub) GetVpnStatus(ctx context.Context, _ *proto.EmptyRequ
 func TestInitialVPNConnection(t *testing.T) {
 	rpcError := errors.New("RPC failed")
 	for _, tc := range []struct {
-		name      string
-		checks    int
-		connectAt int
-		failAt    int
-		wantError string
+		name          string
+		checks        int
+		connectAt     int
+		failAt        int
+		wantError     string
+		wantTransient bool
 	}{
 		{name: "connected on the third check", checks: 3, connectAt: 3},
-		{name: "exhausted checks", checks: 60, wantError: "timed out after 60 status checks"},
+		{name: "exhausted checks", checks: 60, wantTransient: true, wantError: "timed out after 60 status checks"},
 		{name: "RPC failure", checks: 2, failAt: 2, wantError: "failed to get VPN status"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -132,6 +133,9 @@ func TestInitialVPNConnection(t *testing.T) {
 				}
 				if tc.failAt != 0 && !errors.Is(err, rpcError) {
 					t.Fatalf("Execute() error does not wrap %v: %v", rpcError, err)
+				}
+				if isTransientVPNError(err) != tc.wantTransient {
+					t.Fatalf("unexpected retry classification for %v", err)
 				}
 				if client.checked != tc.checks {
 					t.Errorf("checks = %d, wanted %d", client.checked, tc.checks)
@@ -240,15 +244,16 @@ func connectedImmediately(_ context.Context, _ int) (*proto.VpnStatusResponse, e
 
 func TestConnectVPNRetriesWhenVPNListIsNotReady(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		codes     []int32
-		wantErr   string
-		wantCalls int
-		wantLists int
-		wantWait  time.Duration
+		name          string
+		codes         []int32
+		wantErr       string
+		wantCalls     int
+		wantLists     int
+		wantTransient bool
+		wantWait      time.Duration
 	}{
 		{name: "ready after two retries", codes: []int32{vpnListNotReady, vpnListNotReady, 0}, wantCalls: 3, wantLists: 3, wantWait: 10 * time.Second},
-		{name: "exhausted", codes: []int32{vpnListNotReady, vpnListNotReady, vpnListNotReady, vpnListNotReady, vpnListNotReady}, wantErr: "ConnectVpn rejected (20210032)", wantCalls: 5, wantLists: 5, wantWait: 30 * time.Second},
+		{name: "exhausted", codes: []int32{vpnListNotReady, vpnListNotReady, vpnListNotReady, vpnListNotReady, vpnListNotReady}, wantErr: "ConnectVpn rejected (20210032)", wantTransient: true, wantCalls: 5, wantLists: 5, wantWait: 30 * time.Second},
 		{name: "non transient rejection", codes: []int32{21021000}, wantErr: "ConnectVpn rejected (21021000)", wantCalls: 1, wantLists: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -262,6 +267,9 @@ func TestConnectVPNRetriesWhenVPNListIsNotReady(t *testing.T) {
 				}
 				if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
 					t.Fatalf("Execute() error = %v, wanted %q", err, tc.wantErr)
+				}
+				if isTransientVPNError(err) != tc.wantTransient {
+					t.Fatalf("unexpected retry classification for %v", err)
 				}
 				if client.connects != tc.wantCalls || client.lists != tc.wantLists {
 					t.Fatalf("connects=%d lists=%d, wanted connects=%d lists=%d", client.connects, client.lists, tc.wantCalls, tc.wantLists)
@@ -534,7 +542,7 @@ func TestVPNRecoveryStopsAtAttemptLimit(t *testing.T) {
 		client.status = connectedImmediately
 		start := time.Now()
 		err := recoverVPN(t.Context(), client)
-		if err == nil || !strings.Contains(err.Error(), "failed after 6 attempts") {
+		if !IsTemporary(err) || !strings.Contains(err.Error(), "failed after 6 attempts") {
 			t.Fatalf("recoverVPN() error = %v", err)
 		}
 		if client.connects != 6 || time.Since(start) != 135*time.Second {
@@ -549,7 +557,7 @@ func TestVPNRecoveryDoesNotRetryPermanentErrors(t *testing.T) {
 		client.status = connectedImmediately
 		start := time.Now()
 		err := recoverVPN(t.Context(), client)
-		if err == nil || !strings.Contains(err.Error(), "21021000") {
+		if IsTemporary(err) || !errors.Is(err, vpnRejection(21021000)) {
 			t.Fatalf("recoverVPN() error = %v", err)
 		}
 		if client.connects != 1 || time.Since(start) != 0 {
@@ -558,14 +566,79 @@ func TestVPNRecoveryDoesNotRetryPermanentErrors(t *testing.T) {
 	})
 }
 
-func TestTemporaryErrorClassification(t *testing.T) {
-	permanent := errors.New("login was rejected")
-	if IsTemporary(permanent) {
-		t.Fatal("permanent error was classified as temporary")
+func TestTransientVPNError(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{fmt.Errorf("wrapped: %w", vpnRejection(vpnListNotReady)), true},
+		{fmt.Errorf("wrapped: %w", errVPNConnectTimeout), true},
+		{fmt.Errorf("wrapped: %w", context.DeadlineExceeded), true},
+		{rpcFailure{status.Error(codes.DeadlineExceeded, "timeout")}, true},
+		{rpcFailure{status.Error(codes.Unavailable, "offline")}, true},
+		{context.Canceled, false},
+		{errors.New("VPN connection timed out"), false},
+		{errors.New("ConnectVpn rejected (20210032)"), false},
+		{vpnRejection(202100320), false},
+		{mfaRejection(vpnListNotReady), false},
+	} {
+		if got := isTransientVPNError(tc.err); got != tc.want {
+			t.Errorf("isTransientVPNError(%T %v) = %t, want %t", tc.err, tc.err, got, tc.want)
+		}
 	}
-	if !IsTemporary(markTemporary(permanent)) {
-		t.Fatal("temporary error was not classified as temporary")
+}
+
+func TestClientClassifiesVPNListOutageByPhase(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		failures  []codes.Code
+		temporary bool
+	}{
+		{"login probe", []codes.Code{codes.Unavailable, codes.Unavailable, codes.Unavailable}, false},
+		{"initial connection", []codes.Code{codes.OK, codes.Unavailable, codes.Unavailable, codes.Unavailable}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				stub := &vpnListStub{failures: tc.failures}
+				client := &Client{CorpLinkClient: stub}
+				err := client.Run(t.Context())
+				if status.Code(err) != codes.Unavailable || IsTemporary(err) != tc.temporary || stub.calls != len(tc.failures) {
+					t.Fatalf("error=%v temporary=%t calls=%d", err, IsTemporary(err), stub.calls)
+				}
+			})
+		})
 	}
+}
+
+func TestVPNRecoveryCancelsDuringBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		client := &transientRecoveryStub{connectError: true}
+		done := make(chan error, 1)
+		go func() { done <- recoverVPN(ctx, client) }()
+		synctest.Wait()
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) || IsTemporary(err) || client.connects != 1 {
+			t.Fatalf("error=%v connects=%d", err, client.connects)
+		}
+	})
+}
+
+func TestVPNRecoveryAfterConsecutiveStatusFailures(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &vpnConnectionStub{status: func(_ context.Context, check int) (*proto.VpnStatusResponse, error) {
+			if check == 3 {
+				return &proto.VpnStatusResponse{Data: &proto.VpnStatusInfo{Status: proto.VpnStatus_Connected}}, nil
+			}
+			return &proto.VpnStatusResponse{Code: vpnListNotReady}, nil
+		}}
+		start := time.Now()
+		err := waitExitAndRecover().Execute(t.Context(), client)
+		if !errors.Is(err, errVPNStatusUnavailable) || client.checked != 6 || time.Since(start) != time.Minute {
+			t.Fatalf("error=%v checks=%d elapsed=%s", err, client.checked, time.Since(start))
+		}
+	})
 }
 
 func TestVPNRecoveryStopsOnPermanentStatusError(t *testing.T) {

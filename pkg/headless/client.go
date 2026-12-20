@@ -146,13 +146,9 @@ func (c *Client) Run(ctx context.Context) error {
 	ctx = metadata.NewOutgoingContext(ctx, md)
 	ui := interactionFrom(ctx)
 
-	login := &loginState{}
-	if err := login.Execute(ctx, c); err != nil {
+	if err := Login().Execute(ctx, c); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
-		}
-		if login.usedSavedLogin && isTransientVPNError(err) {
-			return fmt.Errorf("login failed: %w", markTemporary(err))
 		}
 		return fmt.Errorf("login failed: %w", err)
 	}
@@ -162,7 +158,7 @@ func (c *Client) Run(ctx context.Context) error {
 	if err := Connect().Execute(ctx, c); err != nil {
 		if ctx.Err() == nil {
 			if isTransientVPNError(err) {
-				return fmt.Errorf("failed to connect VPN: %w", markTemporary(err))
+				err = MarkTemporary(err)
 			}
 			return fmt.Errorf("failed to connect VPN: %w", err)
 		}

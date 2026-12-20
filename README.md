@@ -175,11 +175,24 @@ While the container is running, `make show-vpn-err` reads only
 `/var/log/corplink-headless/stderr.log`. Check it before `make destroy`
 removes the container.
 
-After login completes, a temporary client failure exits with `EX_TEMPFAIL` and
-Supervisor retries it up to five times while the process has not stayed up for
-30 minutes. QR, login and MFA failures use a normal error exit and are not
-restarted. Unexpected crashes use their own exit status and remain eligible
-for restart.
+The client checks VPN status every 10 seconds. A disconnect or three
+consecutive transient status errors trigger recovery. It tries immediately,
+then waits 5, 10, 20, 40 and 60 seconds between attempts while failures
+remain transient. A permanent error stops recovery. A transient connection
+failure or exhausted recovery attempts result in exit code 75 (EX_TEMPFAIL).
+
+[Supervisor](https://supervisord.org/configuration.html#program-x-section-settings)
+tracks the lifetime of the headless process independently of VPN status.
+
+- During the first 30 minutes of each run, `make status` can show `STARTING`
+  even when the VPN is connected. An early exit, including a login or MFA
+  failure with code 1, counts as a failed start. Supervisor retries up to
+  five times before reporting `FATAL`. Restarts cannot reopen the first
+  interactive sign-in session.
+- Once the process reaches `RUNNING`, the startup retry count resets.
+  Supervisor leaves exit codes 0 and 1 alone and restarts the process on
+  unexpected exits, including code 75. Each restart begins a new 30-minute
+  startup period.
 
 `make stop` preserves the container's filesystem and Feilian login state.
 With Docker, it also disables the restart policy so the container stays
