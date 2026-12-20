@@ -162,8 +162,15 @@ func (c *client) exchange(ctx context.Context, request *dns.Msg) (*dns.Msg, erro
 		return nil, errors.New("no DNS-over-TLS upstreams configured")
 	}
 	start := c.current % len(c.upstreams)
+	attempts := len(c.upstreams)
+	// A single upstream still needs one reconnect attempt after a broken
+	// persistent connection. With multiple upstreams, the other endpoints
+	// provide the failover path for this request.
+	if attempts == 1 {
+		attempts = 2
+	}
 	var lastErr error
-	for attempt := 0; attempt < len(c.upstreams); attempt++ {
+	for attempt := 0; attempt < attempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -173,12 +180,10 @@ func (c *client) exchange(ctx context.Context, request *dns.Msg) (*dns.Msg, erro
 			_ = c.conn.Close()
 			c.conn = nil
 		}
-		exchangeClient := *c.client
-		exchangeClient.TLSConfig = c.client.TLSConfig.Clone()
-		exchangeClient.TLSConfig.ServerName = endpoint.serverName
+		c.client.TLSConfig.ServerName = endpoint.serverName
 		requestContext, cancel := context.WithTimeout(ctx, queryTimeout)
 		if c.conn == nil {
-			conn, err := exchangeClient.DialContext(requestContext, endpoint.address)
+			conn, err := c.client.DialContext(requestContext, endpoint.address)
 			if err != nil {
 				cancel()
 				lastErr = fmt.Errorf("connect DNS-over-TLS upstream %s: %w", endpoint.address, err)
@@ -188,7 +193,7 @@ func (c *client) exchange(ctx context.Context, request *dns.Msg) (*dns.Msg, erro
 			c.conn = conn
 			c.connIndex = index
 		}
-		response, _, err := exchangeClient.ExchangeWithConnContext(requestContext, request, c.conn)
+		response, _, err := c.client.ExchangeWithConnContext(requestContext, request, c.conn)
 		cancel()
 		if err == nil {
 			c.current = index
