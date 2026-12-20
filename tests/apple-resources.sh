@@ -14,12 +14,21 @@ SH
 
 # Use the platform parsers on macOS. Simulate only the required lookups on Linux.
 if [ "$(uname -s)" = Darwin ]; then
-    cp "$repo_root/scripts/managed-resources.sh" scripts/
+    cp "$repo_root/scripts/managed-resources.sh" "$repo_root/scripts/apple-label.sh" scripts/
 else
-    sed 's|/usr/bin/plutil|plutil|g; s|/usr/bin/xmllint|xmllint|g' \
-        "$repo_root/scripts/managed-resources.sh" > scripts/managed-resources.sh
+    for script in managed-resources apple-label; do
+        sed 's|/usr/bin/plutil|plutil|g; s|/usr/bin/xmllint|xmllint|g' \
+            "$repo_root/scripts/$script.sh" > "scripts/$script.sh"
+    done
     cp "$repo_root/tests/fixtures/plutil" plutil
-    printf '#!/bin/sh\ncat\n' > xmllint
+    cat > xmllint <<'SH'
+#!/bin/sh
+case "$2" in
+    *COMPANY_CODE=*) sed -n '/^COMPANY_CODE=/p' | tail -1 ;;
+    *MFA_METHOD=*) sed -n '/^MFA_METHOD=/p' | tail -1 ;;
+    *) cat ;;
+esac
+SH
     chmod +x plutil xmllint
 fi
 
@@ -36,12 +45,12 @@ case "$*" in
     'inspect ubuntu.'*) echo '[{"configuration":{
         "labels":{"io.github.overvenus.corplink-headless.managed":"true"},
         "image":{"descriptor":{"digest":"old"}},
-        "initProcess":{"environment":["COMPANY_CODE=fixture"]},
+        "initProcess":{"environment":["COMPANY_CODE=fixture","OTHER_MFA_METHOD=push"'"${extra_env:-}"']},
         "publishedPorts":[{"containerPort":8888,"proto":"tcp","hostAddress":"127.0.0.1","hostPort":8888}]
     }}]' ;;
     'image inspect old:local') echo '[{"configuration":{"descriptor":{"digest":"old"}}}]' ;;
     'inspect unrelated') echo '[{"configuration":{"labels":{},"image":{"descriptor":{"digest":"shared"}}}}]' ;;
-    'stop '*|'image delete '*) echo "$*" >> actions ;;
+    'start --attach '*|'stop '*|'image delete '*) echo "$*" >> actions ;;
     'delete '*) echo "$*" >> actions; touch "deleted-$2" ;;
     'image list --format json') echo images >> queries; cat images.json ;;
     *) exit 90 ;;
@@ -50,6 +59,25 @@ SH
 chmod +x container
 export PATH="$test_dir:$PATH" HOME="$test_dir"
 label=io.github.overvenus.corplink-headless.managed=true
+
+# Exercise the embedded program without registering a real launchd job.
+if [ "$(uname -s)" = Darwin ]; then
+    sed 's|/bin/launchctl|./launchctl|g' "$repo_root/scripts/apple-launch-agent.sh" > scripts/test-agent.sh
+    printf '#!/bin/sh\n[ "$1" != print ]\n' > launchctl
+    chmod +x launchctl
+    sh scripts/test-agent.sh proxy-enable ubuntu.one "$label"
+    plist="$HOME/Library/LaunchAgents/io.github.overvenus.corplink-headless.proxy.ubuntu.one.plist"
+    program="$(/usr/bin/plutil -extract ProgramArguments.2 raw -expect string -o - "$plist")"
+    # An unmanaged container exits successfully. An attached process exiting requests a retry.
+    stopped=unrelated /bin/sh -c "$program" test "$test_dir/container" unrelated "${label%%=*}"
+    test ! -e actions
+    status=0
+    stopped=ubuntu.one /bin/sh -c "$program" test "$test_dir/container" ubuntu.one "${label%%=*}" || status=$?
+    test "$status" = 1
+    test "$(cat actions)" = 'start --attach ubuntu.one'
+    rm actions
+fi
+
 # Removing a stale LaunchAgent alone does not stop or delete the container.
 mkdir no-cli
 ln -s /bin/sh no-cli/sh
@@ -70,7 +98,10 @@ restart() {
 if restart changed 2> errors; then exit 1; fi
 grep -Fq 'different company code' errors
 test ! -e actions
-restart fixture
+if extra_env=',"MFA_METHOD="' restart fixture 2> errors; then exit 1; fi
+grep -Fq 'different verification method' errors
+test ! -e actions
+extra_env=',"MFA_METHOD=otp","MFA_METHOD=push"' MFA_METHOD=push restart fixture
 test "$(cat actions)" = "$(printf '%s\n' 'proxy-remove ubuntu.one' 'stop ubuntu.one' "proxy-enable ubuntu.one $label")"
 : > actions
 stopped=ubuntu.one company_code=fixture proxy_port=8888 PROXY_BIND=127.0.0.1 \

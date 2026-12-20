@@ -51,7 +51,7 @@ with TemporaryDirectory() as directory:
     root = Path(directory)
     (root / "scripts").mkdir()
     for path in ("Makefile", "config.env.example", "scripts/check-config.sh", "scripts/runtime-command.sh",
-                 "scripts/managed-resources.sh"):
+                 "scripts/managed-resources.sh", "scripts/apple-label.sh"):
         shutil.copyfile(repo / path, root / path)
 
     docker = root / "docker"

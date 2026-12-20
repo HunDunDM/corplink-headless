@@ -76,7 +76,8 @@ else
     /usr/bin/plutil -insert ProgramArguments -json '[]' "$staged"
 
     # Exit successfully when ownership is gone. Any real container exit is retried.
-    program='cli=$1
+    program="$(cat "$(dirname "$0")/apple-label.sh")"'
+cli=$1
 name=$2
 key=$3
 while :; do
@@ -87,8 +88,7 @@ while :; do
     all=$("$cli" list --all --quiet) || exit 1
     printf "%s\n" "$all" | /usr/bin/grep -Fxq -- "$name" || exit 0
     details=$("$cli" inspect "$name") || exit 1
-    labels=$(printf "%s\n" "$details" | /usr/bin/plutil -extract 0.configuration.labels xml1 -o - -) || exit 1
-    owned=$(printf "%s\n" "$labels" | /usr/bin/xmllint --xpath "string(/plist/dict/key[.=\"$key\"]/following-sibling::*[1][self::string])" -) || exit 1
+    owned=$(apple_managed_label "$details" "$key") || exit 1
     [ "$owned" = true ] || exit 0
     running=$("$cli" list --quiet) || exit 1
     if printf "%s\n" "$running" | /usr/bin/grep -Fxq -- "$name"; then

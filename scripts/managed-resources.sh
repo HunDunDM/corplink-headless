@@ -17,13 +17,12 @@ apple_value() {
     printf '%s\n' "$1" | /usr/bin/plutil -extract "$2" raw -o - -
 }
 
-apple_xml() {
-    printf '%s\n' "$1" | /usr/bin/plutil -extract "$2" xml1 -o - -
+apple_env_entry() {
+    printf '%s\n' "$1" | /usr/bin/xmllint --xpath "string(/plist/array/string[starts-with(.,\"$2=\")][last()])" -
 }
 
 apple_managed() {
-    label_xml="$(apple_xml "$1" "$2" 2>/dev/null)" || return 1
-    owned="$(printf '%s\n' "$label_xml" | /usr/bin/xmllint --xpath "string(/plist/dict/key[.=\"$managed_key\"]/following-sibling::*[1][self::string])" -)" || return 1
+    owned="$(apple_managed_label "$1" "$managed_key" 2>/dev/null)" || return 1
     [ "$owned" = true ]
 }
 
@@ -52,11 +51,8 @@ check_proxy_binding() {
 }
 
 check_mfa_method() {
-    old_method=$1
-    old_present=$2
-    expected_method=${MFA_METHOD:-otp}
-    [ "$old_present" = true ] || old_method=otp
-    [ "$old_method" = "$expected_method" ] ||
+    # An absent setting defaults to otp. An explicit empty setting is invalid.
+    [ "${1:-MFA_METHOD=otp}" = "MFA_METHOD=${MFA_METHOD:-otp}" ] ||
         start_mismatch 'verification method' 'MFA_METHOD in config.env'
 }
 
@@ -68,13 +64,8 @@ check_docker_container() {
     [ "$old_hostname" = "$DEVICE_HOSTNAME" ] || start_mismatch 'device hostname' 'the DEVICE_HOSTNAME setting'
     old_env="$(run_runtime docker container inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$1")"
     printf '%s\n' "$old_env" | grep -Fxq -- "COMPANY_CODE=$company_code" || start_mismatch 'company code' 'COMPANY_CODE in config.env'
-    old_mfa=''
-    old_mfa_present=false
-    if printf '%s\n' "$old_env" | grep -Eq '^MFA_METHOD='; then
-        old_mfa_present=true
-        old_mfa="$(printf '%s\n' "$old_env" | sed -n 's/^MFA_METHOD=//p')"
-    fi
-    check_mfa_method "$old_mfa" "$old_mfa_present"
+    old_mfa="$(printf '%s\n' "$old_env" | sed -n '/^MFA_METHOD=/p')"
+    check_mfa_method "$old_mfa"
     binding="$(run_runtime docker container inspect --format '{{range index .HostConfig.PortBindings "8888/tcp"}}{{.HostIp}}|{{println .HostPort}}{{end}}' "$1")"
     check_proxy_binding "${binding%%|*}" "${binding#*|}"
 }
@@ -84,16 +75,11 @@ check_apple_container() {
     image_details="$(run_runtime container image inspect "$configured_image")"
     new_image="$(apple_value "$image_details" 0.configuration.descriptor.digest)"
     [ "$old_image" = "$new_image" ] || start_mismatch 'image' 'IMAGE and whether make build replaced its local image'
-    old_env="$(apple_xml "$1" 0.configuration.initProcess.environment)"
-    old_company="$(printf '%s\n' "$old_env" | /usr/bin/xmllint --xpath 'string(/plist/array/string[starts-with(.,"COMPANY_CODE=")][last()])' -)"
+    old_env="$(printf '%s\n' "$1" | /usr/bin/plutil -extract 0.configuration.initProcess.environment xml1 -o - -)"
+    old_company="$(apple_env_entry "$old_env" COMPANY_CODE)"
     [ "$old_company" = "COMPANY_CODE=$company_code" ] || start_mismatch 'company code' 'COMPANY_CODE in config.env'
-    old_mfa=''
-    old_mfa_present=false
-    if printf '%s\n' "$old_env" | grep -Fq -- 'MFA_METHOD='; then
-        old_mfa_present=true
-        old_mfa="$(printf '%s\n' "$old_env" | /usr/bin/xmllint --xpath 'string(/plist/array/string[starts-with(.,"MFA_METHOD=")][last()])' - | sed 's/^MFA_METHOD=//')"
-    fi
-    check_mfa_method "$old_mfa" "$old_mfa_present"
+    old_mfa="$(apple_env_entry "$old_env" MFA_METHOD)"
+    check_mfa_method "$old_mfa"
     port_key=0.configuration.publishedPorts.0
     port="$(apple_value "$1" "$port_key.containerPort" 2>/dev/null)" || start_mismatch 'proxy address or port' 'PROXY_PORT in config.env and the PROXY_BIND setting'
     proto="$(apple_value "$1" "$port_key.proto")"
@@ -104,7 +90,8 @@ check_apple_container() {
 }
 
 case "$runtime" in
-    docker|container) ;;
+    docker) ;;
+    container) . "$(dirname "$0")/apple-label.sh" ;;
     *) exit 2 ;;
 esac
 
@@ -217,7 +204,7 @@ case "$action:$runtime" in
         all="$(apple_containers)"
         if printf '%s\n' "$all" | grep -Fxq -- "$name"; then
             details="$(run_runtime container inspect "$name")"
-            if ! apple_managed "$details" 0.configuration.labels; then
+            if ! apple_managed "$details"; then
                 echo "Container $name is outside this project's management." >&2
                 exit 1
             fi
@@ -298,7 +285,7 @@ cleanup_apple_containers() {
             *) [ "$id" = "$name" ] || continue ;;
         esac
         details="$(run_runtime container inspect "$id")"
-        apple_managed "$details" 0.configuration.labels || continue
+        apple_managed "$details" || continue
         case "$action" in
             clean|uninstall) sh ./scripts/apple-launch-agent.sh proxy-remove "$id" ;;
         esac

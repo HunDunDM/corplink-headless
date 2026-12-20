@@ -64,9 +64,7 @@ check_apple_dns_ports() {
 }
 
 apple_container_service_status() {
-    service_info="$(apple_container_brew_service_info)" || return 1
-    registered="$(printf '%s\n' "$service_info" | /usr/bin/plutil -extract 0.registered raw -expect bool -o - -)" || return 1
-    loaded="$(printf '%s\n' "$service_info" | /usr/bin/plutil -extract 0.loaded raw -expect bool -o - -)" || return 1
+    apple_container_read_service || return 1
 
     case "$registered:$loaded" in
         true:true)
@@ -74,7 +72,7 @@ apple_container_service_status() {
                 printf '%s\n' "$engine_status"
                 return 0
             fi
-            starting="$(printf '%s\n' "$service_info" | /usr/bin/plutil -extract 0.running raw -expect bool -o - -)" || return 1
+            starting="$(apple_container_service_flag running)" || return 1
             if [ "$starting" = false ]; then
                 run_runtime brew services restart container >&2 || return 1
             fi
@@ -153,9 +151,7 @@ case "$1:$(uname -s)" in
         fi
 
         engine_status="$(apple_container_service_status)"
-        # Older releases report appRoot at the top level.
-        app_root="$(printf '%s\n' "$engine_status" | /usr/bin/plutil -extract paths.appRoot raw -expect string -o - - 2>/dev/null)" ||
-            app_root="$(printf '%s\n' "$engine_status" | /usr/bin/plutil -extract appRoot raw -expect string -o - -)"
+        app_root="$(apple_container_path "$engine_status" appRoot)"
         case "$app_root" in
             /*) ;;
             *) echo 'Apple container did not report an absolute data directory.' >&2; exit 1 ;;

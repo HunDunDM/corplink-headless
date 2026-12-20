@@ -13,7 +13,18 @@ apple_container_brew_cli() {
     printf '%s\n' "$brew_cli"
 }
 
-apple_container_brew_service_info() {
+# Older engines report these directories at the top level.
+apple_container_path() {
+    printf '%s\n' "$1" | /usr/bin/plutil -extract "paths.$2" raw -expect string -o - - 2>/dev/null ||
+        printf '%s\n' "$1" | /usr/bin/plutil -extract "$2" raw -expect string -o - -
+}
+
+apple_container_service_flag() {
+    printf '%s\n' "$service_info" | /usr/bin/plutil -extract "0.$1" raw -expect bool -o - -
+}
+
+# Set service_info, registered and loaded from one Homebrew snapshot.
+apple_container_read_service() {
     service_info="$(run_runtime brew services info container --json)" || return 1
     service_file="$(printf '%s\n' "$service_info" | /usr/bin/plutil -extract 0.file raw -expect string -o - -)" || return 1
     case "$service_file" in
@@ -22,7 +33,8 @@ apple_container_brew_service_info() {
             return 1
             ;;
     esac
-    printf '%s\n' "$service_info"
+    registered="$(apple_container_service_flag registered)" || return 1
+    loaded="$(apple_container_service_flag loaded)" || return 1
 }
 
 apple_container_wait_for_engine() {

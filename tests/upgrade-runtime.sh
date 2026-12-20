@@ -43,8 +43,8 @@ case "$*" in
         if [ "${update_available:-1}" = 1 ]; then echo container; fi
         ;;
     'services info container --json')
-        printf '[{"file":"/Users/test/Library/LaunchAgents/sh.brew.container.plist","registered":%s,"loaded":%s}]\n' \
-            "${registered:-true}" "${loaded:-true}"
+        printf '[{"file":"%s","registered":%s,"loaded":%s}]\n' \
+            "${service_file:-/Users/test/Library/LaunchAgents/sh.brew.container.plist}" "${registered:-true}" "${loaded:-true}"
         ;;
     'services start container'|'services run container') touch "$HOME/running" ;;
     'services stop container') ;;
@@ -75,11 +75,20 @@ case "$*" in
         if [ "${status_error:-0}" = 1 ]; then echo '{"status":"not running"}'; exit 1; fi
         if [ "${status_error:-0}" = 2 ]; then exit 64; fi
         if [ ! -f "$HOME/running" ]; then echo '{"status":"unregistered"}'; exit 1; fi
-        printf '{"status":"running","paths":{"installRoot":"%s","appRoot":"%s/data"}}\n' "$HOME" "$HOME"
+        if [ "${legacy_paths:-0}" = 1 ]; then
+            printf '{"status":"running","installRoot":"%s","appRoot":"%s/data","logRoot":"%s/log dir"}\n' "$HOME" "$HOME" "$HOME"
+        else
+            printf '{"status":"running","paths":{"installRoot":"%s","appRoot":"%s/data"}}\n' "$HOME" "$HOME"
+        fi
         ;;
     'system stop')
         echo 'container system stop' >> "$HOME/mutations"
         rm -f "$HOME/running"
+        ;;
+    "system start --disable-kernel-install --app-root $HOME/data --log-root $HOME/log dir")
+        test "$7" = "$HOME/log dir"
+        echo 'container system start with log root' >> "$HOME/mutations"
+        touch "$HOME/running"
         ;;
     'system start --disable-kernel-install'|"system start --disable-kernel-install --app-root $HOME/data")
         echo 'container system start' >> "$HOME/mutations"
@@ -113,6 +122,8 @@ for status_error in 1 2; do
     test -f "$test_dir/running"
 done
 unset status_error
+if service_file=/Library/LaunchDaemons/sh.brew.container.plist runtime_command upgrade; then exit 1; fi
+test ! -e "$test_dir/mutations"
 runtime_command install
 runtime_command install
 test "$(cat "$test_dir/mutations")" = 'brew pin --formula container'
@@ -183,5 +194,11 @@ test "$(cat "$test_dir/mutations")" = "$(printf '%s\n' 'container system stop' \
     'brew upgrade --formula container' 'container system start' "$kernel_update")"
 test -f "$test_dir/running"
 test ! -e "$test_dir/pinned"
+
+# Older releases put all paths at the top level. Restore the optional log root too.
+: > "$test_dir/mutations"
+legacy_paths=1 registered=false loaded=false runtime_command upgrade
+test "$(cat "$test_dir/mutations")" = "$(printf '%s\n' 'container system stop' \
+    'brew upgrade --formula container' 'container system start with log root' "$kernel_update")"
 
 echo 'Apple install pins the formula and upgrades restore the previous pin and service states.'

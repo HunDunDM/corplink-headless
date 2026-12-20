@@ -142,8 +142,7 @@ EOF
 
         if engine_status="$(run_runtime container system status --format json 2>/dev/null)"; then
             status_format=json
-            install_root="$(printf '%s\n' "$engine_status" | /usr/bin/plutil -extract paths.installRoot raw -expect string -o - - 2>/dev/null)" ||
-                install_root="$(printf '%s\n' "$engine_status" | /usr/bin/plutil -extract installRoot raw -expect string -o - -)"
+            install_root="$(apple_container_path "$engine_status" installRoot)"
         else
             # Older .pkg releases print the engine installation root in plain text.
             status_format=text
@@ -177,8 +176,7 @@ EOF
             exit 1
         fi
         if [ "$status_format" = json ]; then
-            app_root="$(printf '%s\n' "$engine_status" | /usr/bin/plutil -extract paths.appRoot raw -expect string -o - - 2>/dev/null)" ||
-                app_root="$(printf '%s\n' "$engine_status" | /usr/bin/plutil -extract appRoot raw -expect string -o - -)"
+            app_root="$(apple_container_path "$engine_status" appRoot)"
         else
             app_root="$(printf '%s\n' "$engine_status" | sed -n 's/^application data root: //p')"
         fi

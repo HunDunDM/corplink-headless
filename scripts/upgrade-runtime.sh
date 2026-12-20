@@ -29,9 +29,7 @@ brew_container="$(apple_container_brew_cli)"
 
 # With no formula arguments, brew outdated exits successfully even when updates are available.
 outdated_formulae="$(run_runtime brew outdated --formula --quiet)"
-service_info="$(apple_container_brew_service_info)"
-registered="$(printf '%s\n' "$service_info" | /usr/bin/plutil -extract 0.registered raw -expect bool -o - -)"
-loaded="$(printf '%s\n' "$service_info" | /usr/bin/plutil -extract 0.loaded raw -expect bool -o - -)"
+apple_container_read_service
 
 resume_method=''
 if [ "$loaded" = true ]; then
@@ -42,23 +40,19 @@ if [ "$loaded" = true ]; then
 fi
 engine_status="$(apple_container_engine_snapshot "$brew_container")"
 if [ -n "$engine_status" ]; then
-    install_root="$(printf '%s\n' "$engine_status" | /usr/bin/plutil -extract paths.installRoot raw -expect string -o - - 2>/dev/null)" ||
-        install_root="$(printf '%s\n' "$engine_status" | /usr/bin/plutil -extract installRoot raw -expect string -o - -)"
+    install_root="$(apple_container_path "$engine_status" installRoot)"
     if ! [ "$install_root/bin/container" -ef "$brew_container" ]; then
         echo 'The running Apple container engine does not match the Homebrew installation.' >&2
         exit 1
     fi
     if [ -z "$resume_method" ]; then
         resume_method=manual
-        app_root="$(printf '%s\n' "$engine_status" | /usr/bin/plutil -extract paths.appRoot raw -expect string -o - - 2>/dev/null)" ||
-            app_root="$(printf '%s\n' "$engine_status" | /usr/bin/plutil -extract appRoot raw -expect string -o - -)"
+        app_root="$(apple_container_path "$engine_status" appRoot)"
         case "$app_root" in
             /*) ;;
             *) echo 'Apple container did not report an absolute data directory.' >&2; exit 1 ;;
         esac
-        log_root="$(printf '%s\n' "$engine_status" | /usr/bin/plutil -extract paths.logRoot raw -expect string -o - - 2>/dev/null)" ||
-            log_root="$(printf '%s\n' "$engine_status" | /usr/bin/plutil -extract logRoot raw -expect string -o - - 2>/dev/null)" ||
-            log_root=''
+        log_root="$(apple_container_path "$engine_status" logRoot 2>/dev/null)" || log_root=''
     fi
 elif [ "$loaded" = true ]; then
     echo 'Homebrew has loaded Apple container but its API server is unregistered. Check brew services info container.' >&2
