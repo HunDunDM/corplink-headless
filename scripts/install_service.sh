@@ -25,7 +25,6 @@ install_runtime_dependencies() {
 
     local packages=(
         supervisor
-        jq
         iptables
         iproute2
         net-tools
@@ -62,18 +61,21 @@ write_supervisor_programs() {
 	local script_dir
 	script_dir="$(dirname "${BASH_SOURCE[0]}")"
 
-    # corplink-service
-    mkdir -p /var/log/corplink/
-    cat <<EOF >"${SUPERVISOR_CONF_DIR}/corplink.conf"
-[program:corplink]
-command=/opt/Corplink/corplink-service
-autostart=true
-autorestart=true
-stderr_logfile=/var/log/corplink/stderr.log
-stdout_logfile=/var/log/corplink/stdout.log
-priority=1
-startsecs=3
+    # Do not let corplink-service race the headless client's local DNS proxy.
+    # A TCP connect is enough to verify that both the process and its listener
+    # are ready, without adding another long-running service.
+    cat <<'EOF' >/usr/local/bin/wait-for-dns.sh
+#!/bin/bash
+for attempt in {1..50}; do
+    if (exec 3<>/dev/tcp/127.0.0.1/1053; exec 3>&-) 2>/dev/null; then
+        exec /opt/Corplink/corplink-service
+    fi
+    sleep 0.1
+done
+echo 'DNS-over-TLS proxy did not become ready' >&2
+exit 1
 EOF
+    chmod +x /usr/local/bin/wait-for-dns.sh
 
     # corplink-headless
     mkdir -p /var/log/corplink-headless/
@@ -88,7 +90,22 @@ autorestart=unexpected
 exitcodes=0,1
 stderr_logfile=/var/log/corplink-headless/stderr.log
 stdout_logfile=/var/log/corplink-headless/stdout.log
+priority=1
+EOF
+
+    # corplink-service starts after the headless client has opened its local
+    # DNS proxy. This prevents the first service DNS request from racing the
+    # listener startup.
+    mkdir -p /var/log/corplink/
+    cat <<EOF >"${SUPERVISOR_CONF_DIR}/corplink.conf"
+[program:corplink]
+command=/usr/local/bin/wait-for-dns.sh
+autostart=true
+autorestart=true
+stderr_logfile=/var/log/corplink/stderr.log
+stdout_logfile=/var/log/corplink/stdout.log
 priority=2
+startsecs=3
 EOF
 
     install -D -m 0644 "${script_dir}/3proxy.cfg" /etc/3proxy/3proxy.cfg
@@ -102,25 +119,15 @@ stderr_logfile=/var/log/supervisor/3proxy.err
 stdout_logfile=/var/log/supervisor/3proxy.log
 EOF
 
-    # Automatic DNS selection follows the VPN interface lifecycle.
-    install -D -m 0755 "${script_dir}/fixdns.sh" /usr/local/bin/fixdns.sh
-    mkdir -p /var/log/fixdns/
-    cat <<EOF >"${SUPERVISOR_CONF_DIR}/fixdns.conf"
-[program:fixdns]
-command=/usr/local/bin/fixdns.sh
-autostart=true
-autorestart=true
-stderr_logfile=/var/log/fixdns/stderr.log
-stdout_logfile=/var/log/fixdns/stdout.log
-EOF
-
     # Fix ssh stuck at debug1: expecting SSH2_MSG_KEX_DH_GEX_REPLY
     # See https://serverfault.com/a/670081
     cat <<EOF >/usr/local/bin/fixsshmtu.sh
 #!/bin/bash
 while true; do
   sleep 10
-  mtu=\$(cat /sys/class/net/utun/mtu  2>/dev/null)
+  [[ -d /sys/class/net/utun ]] || continue
+  mtu=\$(cat /sys/class/net/utun/mtu 2>/dev/null)
+  [[ "\$mtu" =~ ^[0-9]+$ ]] || continue
   [[ "\$mtu" -eq 1200 ]] && continue
   ifconfig utun mtu 1200
 done

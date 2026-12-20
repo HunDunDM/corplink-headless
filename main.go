@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/overvenus/corplink-headless/pkg/dnsproxy"
 	"github.com/overvenus/corplink-headless/pkg/headless"
 	"github.com/overvenus/corplink-headless/pkg/proto"
 )
@@ -40,6 +41,10 @@ func main() {
 
 	run := runClient
 	if *serveStart {
+		if _, err := dnsproxy.Start(ctx); err != nil {
+			log.Printf("failed to start DNS-over-TLS proxy: %v", err)
+			os.Exit(1)
+		}
 		run = func(ctx context.Context) error { return headless.ServeStart(ctx, runClient) }
 	}
 	err := run(ctx)

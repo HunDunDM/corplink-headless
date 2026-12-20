@@ -46,7 +46,7 @@ COPY --from=builder /out/corplink-headless /opt/Corplink/
 # Install corplink-service
 COPY --from=builder /out/corplink-service /opt/Corplink/
 # Install services
-COPY ./scripts/install_service.sh ./scripts/3proxy.cfg ./scripts/fixdns.sh /opt/Corplink/
+COPY ./scripts/install_service.sh ./scripts/3proxy.cfg /opt/Corplink/
 RUN bash /opt/Corplink/install_service.sh  && rm /opt/Corplink/install_service.sh
 COPY ./scripts/startup.sh /
 

@@ -35,6 +35,7 @@ DEVICE_HOSTNAME ?= ubuntu
 # Host address of the mixed proxy.
 PROXY_BIND ?= 127.0.0.1
 proxy_port := $(or $(strip $(PROXY_PORT)),8888)
+dot_dns_server := 223.5.5.5
 company_code := $(strip $(COMPANY_CODE))
 build_goproxy := $(or $(strip $(GOPROXY)),direct)
 export IMAGE container_name DEVICE_HOSTNAME PROXY_BIND proxy_port company_code MFA_METHOD build_goproxy
@@ -45,7 +46,7 @@ container_args = --name "$$container_name" $(run_args) $(publish) \
 
 ifeq ($(runtime),docker)
 container_name := $(CONTAINER_NAME)
-run_args := --hostname "$$DEVICE_HOSTNAME" --restart=always --device /dev/net/tun --cap-add NET_ADMIN --shm-size 512m
+run_args := --hostname "$$DEVICE_HOSTNAME" --dns "$(dot_dns_server)" --restart=always --device /dev/net/tun --cap-add NET_ADMIN --shm-size 512m
 ensure_runtime = run_runtime docker info >/dev/null 2>&1 || { echo 'A Docker CLI and a running Docker engine are required.' >&2; exit 1; }
 else ifeq ($(runtime),container)
 # Apple container derives the guest hostname from the first label of its ID.
@@ -56,7 +57,7 @@ endif
 endif
 container_name := $(DEVICE_HOSTNAME).$(CONTAINER_NAME)
 # NET_RAW is not a default capability here; startup.sh's iptables NAT rule needs it.
-run_args := --cap-add NET_ADMIN --cap-add NET_RAW
+run_args := --dns "$(dot_dns_server)" --cap-add NET_ADMIN --cap-add NET_RAW
 ensure_runtime = command -v container >/dev/null 2>&1 || { echo 'Apple container is required. See Apple container on macOS in README.md for Homebrew setup.' >&2; exit 1; }; \
 	run_runtime container system status >/dev/null 2>&1 || { echo 'Apple container services are unavailable. Run brew services restart container and try again.' >&2; exit 1; }
 else

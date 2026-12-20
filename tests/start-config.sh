@@ -134,6 +134,8 @@ with TemporaryDirectory() as directory:
     assert (root / "docker-build").exists() and output.count("-wait-for-vpn") == 1
     assert (root / "started-company").read_text() == "fixture-company\n"
     assert "MFA_METHOD=mobile" in (root / "docker-run").read_text().splitlines()
+    docker_run_args = (root / "docker-run").read_text().splitlines()
+    assert docker_run_args[docker_run_args.index("--dns") + 1] == "223.5.5.5"
 
     # Older files use OTP without prompting on start. Explicit setup can save a choice.
     legacy = saved.replace("MFA_METHOD=mobile\n", "")

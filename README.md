@@ -61,7 +61,11 @@ Configure your client to use **HTTP or SOCKS5 at `127.0.0.1:8888`**. Docker and
 Apple container both publish the shared proxy port on the host's loopback
 interface by default. Only clients on the host can use this published address.
 3proxy uses Feilian's local DNS so split-domain names resolve to the virtual
-addresses routed through the VPN tunnel.
+addresses routed through the VPN tunnel. Other container DNS requests are
+redirected on the physical interface to the headless client's DNS-over-TLS
+proxy, which uses `223.5.5.5:853`. This keeps public DNS requests from leaving
+the container as plaintext. DNS traffic sent through the Feilian `utun`
+interface is not redirected.
 
 ## Sign in again
 
@@ -382,8 +386,9 @@ its own login state.
 
 ### Networking
 
-`make start` grants `NET_ADMIN` so Feilian can create its TUN interface and
-routes. The `iptables` NAT rule in `startup.sh` also requires `NET_RAW`.
+`make start` configures `223.5.5.5` as the container's initial resolver and
+grants `NET_ADMIN` so Feilian can create its TUN interface and routes. The
+`iptables` DNS redirect and NAT rules in `startup.sh` also require `NET_RAW`.
 Feilian uses `127.0.0.1:31080` and `127.0.0.1:31443` for browser quick login
 inside the container. These ports stay inside the VM.
 
