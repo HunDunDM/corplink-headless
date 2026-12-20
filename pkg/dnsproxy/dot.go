@@ -33,7 +33,8 @@ var dotUpstreams = []upstream{
 
 // Server forwards plain DNS received from the container's redirected port 53
 // traffic to a DNS-over-TLS upstream. It deliberately has no plaintext
-// fallback.
+// fallback. The VPN client's local DNS is kept separate because it owns the
+// enterprise split-DNS behavior used by 3proxy.
 type Server struct {
 	ctx   context.Context
 	udp   *dns.Server

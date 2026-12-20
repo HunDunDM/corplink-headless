@@ -43,11 +43,12 @@ ensure_filter_jump() {
     fi
 }
 
-# Keep public DNS leaving the physical container interface on the local DoT
-# proxy. Feilian's split-DNS listener uses loopback and enterprise DNS uses
-# utun, so DNS already leaving through utun is left untouched. DNAT targets
-# the physical address instead of loopback because Feilian's DNS socket does
-# not accept a loopback return path.
+# Keep ordinary DNS leaving the physical container interface on the local DoT
+# proxy. The VPN client's split-DNS listener uses loopback and enterprise DNS
+# uses utun, so DNS already leaving through utun is left untouched. This also
+# keeps host-specific resolver behavior outside the container boundary. DNAT
+# targets the physical address instead of loopback because the VPN DNS socket
+# does not accept a loopback return path.
 default_interface="$(ip route show default | awk 'NR == 1 {print $5}')"
 if [ -z "${default_interface}" ]; then
     echo 'Could not determine the container default network interface' >&2

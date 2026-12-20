@@ -69,6 +69,37 @@ to its listening port. This keeps public DNS requests from leaving the
 physical container interface as plaintext. DNS traffic sent through the
 Feilian `utun` interface is not redirected.
 
+## Network design
+
+This project provides a VPN-backed HTTP and SOCKS5 proxy. It does not decide
+which host applications or destinations should use the proxy. A separate
+traffic-splitting service on the host is expected to select those requests and
+send them to the published proxy port. Keep the destination rules ahead of
+broader direct rules and make sure the original hostname is preserved when a
+request is sent to the SOCKS5 proxy.
+
+The container has two independent DNS paths. 3proxy uses the VPN client's
+local DNS for enterprise names and virtual addresses. Other plain DNS
+requests leaving through the physical interface are redirected to the
+container's DoT proxy. The DoT proxy uses encrypted connections to the fixed
+public upstreams and has no plaintext fallback. DNS requests already routed
+through the VPN interface are not redirected.
+
+Browsers must not bypass the host's DNS and traffic-splitting service with
+their own secure-DNS or DoH resolver. Disable the browser's **Use secure DNS**
+setting and clear its DNS and socket caches after changing it. This requirement
+applies regardless of the DNS mode used by the host traffic-splitting service.
+It does not weaken the container's DNS boundary. Container DNS requests that
+leave through the physical interface are still forced through the internal
+DoT proxy.
+
+The container's `fixroute` service only adjusts routes inside the container.
+It waits for the VPN interface and its routes to stabilize, then sends the
+container's default traffic through the VPN while keeping VPN control traffic,
+public DoT upstreams and protected routes on the physical interface. It does
+not replace the host's traffic-splitting service or modify the host routing
+table.
+
 ## Sign in again
 
 Recreate the container if you closed the terminal before sign-in finished,
@@ -391,6 +422,9 @@ its own login state.
 `make start` configures `223.5.5.5` as the container's initial resolver and
 grants `NET_ADMIN` so Feilian can create its TUN interface and routes. The
 `iptables` DNS DNAT and filtering rules in `startup.sh` also require `NET_RAW`.
+The initial resolver is only the input to the container's normal DNS client.
+Before the other services start, physical-interface DNS is redirected to the
+internal DoT proxy, so it does not leave the container as plaintext.
 After Feilian creates `utun` and installs its explicit `223.5.5.5` physical
 DNS route, `fixroute` waits for a non-empty, stable snapshot of Feilian's
 `utun` routes across two polling intervals before changing only the container's

@@ -121,10 +121,12 @@ stderr_logfile=/var/log/supervisor/3proxy.err
 stdout_logfile=/var/log/supervisor/3proxy.log
 EOF
 
-    # Keep the Feilian split routes intact while sending all other traffic
-    # through its utun interface. The original physical default route is
-    # restored as soon as utun disappears. Also keep the tunnel MTU at 1200
-    # to avoid SSH sessions stalling during key exchange.
+    # Keep the VPN client's split routes intact while sending all other
+    # container traffic through its utun interface. Host-side traffic
+    # selection remains the responsibility of an external traffic-splitting
+    # service. The original physical default route is restored as soon as
+    # utun disappears. Also keep the tunnel MTU at 1200 to avoid SSH sessions
+    # stalling during key exchange.
     # See https://serverfault.com/a/670081
     cat <<EOF >/usr/local/bin/fixroute.sh
 #!/bin/bash

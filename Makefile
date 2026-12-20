@@ -35,6 +35,8 @@ DEVICE_HOSTNAME ?= ubuntu
 # Host address of the mixed proxy.
 PROXY_BIND ?= 127.0.0.1
 proxy_port := $(or $(strip $(PROXY_PORT)),8888)
+# The container starts with a plain resolver because startup.sh redirects
+# physical-interface DNS to the internal DoT proxy before services run.
 dot_dns_server := 223.5.5.5
 company_code := $(strip $(COMPANY_CODE))
 build_goproxy := $(or $(strip $(GOPROXY)),direct)
